@@ -1,0 +1,16 @@
+{
+  "name": "PEARL Studio",
+  "forwardPorts": [5173, 8000],
+  "portsAttributes": {
+    "5173": {
+      "label": "PEARL Studio",
+      "visibility": "private",
+      "onAutoForward": "openBrowser"
+    },
+    "8000": {
+      "label": "PEARL API",
+      "visibility": "private",
+      "onAutoForward": "silent"
+    }
+  }
+}

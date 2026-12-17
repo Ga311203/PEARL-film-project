@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.py[cod]
+.env
+data/
+*.tsbuildinfo
+/vite.config.js
+/vite.config.d.ts
+.DS_Store
