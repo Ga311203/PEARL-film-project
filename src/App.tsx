@@ -2,7 +2,7 @@ import {
   Activity, ArrowDownToLine, AudioLines, BookOpen, Check, ChevronDown, CircleHelp,
   Clapperboard, Columns3, FileText, Film, Focus, Headphones, Images, LayoutGrid, Lightbulb, Link2, LoaderCircle, LockKeyhole,
   Map, Maximize2, Menu, Mic, Minimize2, Moon, MoreHorizontal, Plus, Redo2, Search, Send, UsersRound,
-  Settings as SettingsIcon, Sparkles, Sun, Undo2, Upload, WandSparkles, X,
+  Settings as SettingsIcon, Sparkles, Sun, Undo2, Upload, WandSparkles, X, MapPin, Camera, Grid3x3,
 } from 'lucide-react'
 import {
   Background, BackgroundVariant, Controls, MiniMap, ReactFlow,
@@ -12,8 +12,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, api, type DocumentVersion, type GlobalMemory, type Idea, type InboxItem, type Memory, type Project, type Recording, type SearchResults, type Settings, type TimelineEvent, type VisualReference } from './api'
 import { CharacterUniverse, StoryCorkboard, VisualInspiration, VoiceArchive } from './workspaces'
+import { LocationsPage, CinematographyPage, StoryboardsPage } from './pages'
 
-type View = 'home' | 'projects' | 'map' | 'partner' | 'writing' | 'inbox' | 'global' | 'timeline' | 'voice' | 'characters' | 'corkboard' | 'inspiration'
+type View = 'home' | 'projects' | 'map' | 'partner' | 'writing' | 'inbox' | 'global' | 'timeline' | 'voice' | 'characters' | 'corkboard' | 'inspiration' | 'locations' | 'cinematography' | 'storyboards'
 type IdeaNodeData = { idea: Idea; onOpen: (idea: Idea) => void }
 type IdeaNode = Node<IdeaNodeData, 'idea'>
 type MapPerspective = 'universe' | 'characters' | 'narrative' | 'timeline' | 'themes' | 'locations' | 'visual' | 'unfinished'
@@ -372,9 +373,9 @@ function App() {
           <NavButton active={view === 'writing'} icon={<FileText size={17} />} label="Screenplay" onClick={() => navigate('writing')} count={memory?.documents.length} />
           <div className="nav-label nav-section-label">VISUAL DEVELOPMENT</div>
           <NavButton active={view === 'inspiration'} icon={<Images size={17} />} label="Inspiration board" onClick={() => navigate('inspiration')} />
-          <NavButton disabled icon={<Map size={17} />} label="Locations" onClick={() => {}} />
-          <NavButton disabled icon={<Focus size={17} />} label="Cinematography" onClick={() => {}} />
-          <NavButton disabled icon={<Film size={17} />} label="Storyboards" onClick={() => {}} />
+          <NavButton active={view === 'locations'} icon={<MapPin size={17} />} label="Locations" onClick={() => navigate('locations')} />
+          <NavButton active={view === 'cinematography'} icon={<Camera size={17} />} label="Cinematography" onClick={() => navigate('cinematography')} />
+          <NavButton active={view === 'storyboards'} icon={<Grid3x3 size={17} />} label="Storyboards" onClick={() => navigate('storyboards')} />
           <div className="nav-label nav-section-label">TOOLS</div>
           <NavButton active={view === 'partner'} icon={<Sparkles size={17} />} label="AI creative partner" onClick={() => navigate('partner')} />
           <NavButton active={view === 'global'} icon={<Lightbulb size={17} />} label="Global creative memory" onClick={() => navigate('global')} />
@@ -393,12 +394,15 @@ function App() {
           {error && <div className="global-alert" role="alert">{error}<button onClick={() => setError('')} aria-label="Dismiss error"><X size={15} /></button></div>}
           {notice && <div className="global-notice" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notice"><X size={15} /></button></div>}
           {!memory && projects.every((item) => Boolean(item.archived_at)) && view === 'home' && <EmptyWorkspace archivedProjects={projects.filter((item) => item.archived_at)} onCreate={createProject} onRestore={restoreProject} onRestoreBackup={restoreProjectBackup} />}
-          {!memory && (projects.some((item) => !item.archived_at) || ['home', 'projects', 'map', 'partner', 'writing', 'characters', 'corkboard', 'inspiration', 'timeline'].includes(view)) && <div className="empty-loading"><LoaderCircle className="spin" /> Preparing your studio…</div>}
+          {!memory && (projects.some((item) => !item.archived_at) || ['home', 'projects', 'map', 'partner', 'writing', 'characters', 'corkboard', 'inspiration', 'timeline', 'locations', 'cinematography', 'storyboards'].includes(view)) && <div className="empty-loading"><LoaderCircle className="spin" /> Preparing your studio…</div>}
           {memory && (view === 'home' || view === 'projects') && <Dashboard project={memory.project} projects={projects} memory={memory} settings={settings} lastSession={lastSession} onResume={resumeLastSession} onNavigate={navigate} onSelectProject={selectProject} onNewProject={createProject} onUpdateProject={updateProject} onDuplicateProject={duplicateProject} onArchiveProject={archiveProject} onRestoreProject={restoreProject} onDeleteProject={deleteProject} onUploadCover={uploadProjectCover} onExportBackup={exportProjectBackup} onRestoreBackup={restoreProjectBackup} onRefresh={() => refresh()} onNotice={setNotice} onError={setError} token={token} />}
           {memory && view === 'map' && <IdeaMap memory={memory} token={token} onRefresh={() => refresh()} onError={setError} />}
           {memory && view === 'characters' && <CharacterUniverse memory={memory} token={token} onError={setError} onNotice={setNotice} />}
           {memory && view === 'corkboard' && <StoryCorkboard memory={memory} token={token} onError={setError} onNotice={setNotice} />}
           {memory && view === 'inspiration' && <VisualInspiration memory={memory} token={token} onError={setError} onNotice={setNotice} />}
+          {view === 'locations' && <LocationsPage />}
+          {view === 'cinematography' && <CinematographyPage />}
+          {view === 'storyboards' && <StoryboardsPage />}
           {view === 'inbox' && <CreativeInbox token={token} projects={projects.filter((item) => !item.archived_at)} onError={setError} onNotice={setNotice} onCreateProject={createProjectFromInbox} />}
           {view === 'voice' && <VoiceArchive token={token} onError={setError} onSelectProject={selectProject} />}
           {view === 'global' && <GlobalMemoryPage token={token} />}
@@ -418,6 +422,7 @@ const viewTitles: Record<View, string> = {
   home: 'Home', projects: 'Projects', map: 'Creative universe', partner: 'AI creative partner', writing: 'Screenplay',
   inbox: 'Creative inbox', global: 'Global creative memory', timeline: 'Story timeline', voice: 'Voice archive',
   characters: 'Character universe', corkboard: 'Story corkboard', inspiration: 'Inspiration board',
+  locations: 'Filming Locations', cinematography: 'Cinematography', storyboards: 'Storyboards',
 }
 
 function NavButton({ active, icon, label, onClick, count, disabled = false }: { active?: boolean; icon: React.ReactNode; label: string; onClick: () => void; count?: number; disabled?: boolean }) {
