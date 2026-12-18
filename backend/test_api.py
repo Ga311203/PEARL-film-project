@@ -38,6 +38,29 @@ class PearlApiTests(unittest.TestCase):
         self.environment.stop()
         self.temp_dir.cleanup()
 
+    def test_production_assets_follow_project_lifecycle(self):
+        headers = self.headers
+        root = "/api/projects"
+        project = self.client.post(root, headers=headers, json={"name":"Test film"}).json()["id"]
+        url = f"{root}/{project}"
+        entry = {"id":"frame1", "name":"Dawn", "kind":"storyboards", "createdAt":"2026-12-18",
+                 "panels":[{"description":"Wide"}]}
+        path = url + "/production"
+        self.assertEqual(self.client.put(path, json=entry).status_code, 401)
+        self.assertEqual(self.client.put(path, headers=headers, json=entry).status_code, 200)
+        entry["name"] = "Dusk"
+        self.client.put(path, headers=headers, json=entry)
+        copy = self.client.post(url+"/duplicate", headers=headers).json()["id"]
+        backup = self.client.get(url+"/backup", headers=headers)
+        restored = self.client.post(root+"/restore", headers=headers,
+            files={"backup":("film.zip",backup.content,"application/zip")}).json()["id"]
+        self.client.delete(path+"/storyboards/frame1", headers=headers)
+        self.assertEqual(self.client.get(path+"/storyboards",headers=headers).json(), [])
+        for target in [copy,restored]:
+            rows = self.client.get(f"{root}/{target}/production/storyboards",headers=headers).json()
+            self.assertEqual([item["name"] for item in rows], ["Dusk"])
+            self.assertEqual(rows[0]["panels"][0]["description"], "Wide")
+
     def test_authentication_and_memory_origin_are_preserved(self) -> None:
         self.assertEqual(self.client.get("/api/projects").status_code, 401)
         projects = self.client.get("/api/projects", headers=self.headers).json()
