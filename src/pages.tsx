@@ -1,554 +1,118 @@
-import { Plus, Search, Grid3x3, Trash2, Edit2, MapPin, Camera, Upload, Eye } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Camera, MapPin, Grid3x3, Plus, Search, X, Trash2 } from 'lucide-react'
+import { request } from './api'
 
-export interface Location {
-  id: string
-  name: string
-  description: string
-  images: string[]
-  notes: string
-  createdAt: string
+const sections = {
+  locations: ['Locations', 'location', MapPin],
+  cinematography: ['Cinematography', 'shot', Camera],
+  storyboards: ['Storyboards', 'storyboard', Grid3x3],
+} as const
+type Kind = keyof typeof sections
+const panel = () => ({description:'', dialogue:'', cameraDirection:'', notes:'', image:''})
+const blank = (kind:Kind) => ({
+  kind, id: crypto.randomUUID(), name:'', description:'', notes:'', createdAt:new Date().toISOString().slice(0,10),
+  shotType:'', mood:'', images:[] as string[], palette:kind==='cinematography'?['#203b42','#ad7655','#efcf9f']:[],
+  panels:kind==='storyboards'?[panel()]:[] as ReturnType<typeof panel>[],
+})
+type Asset = ReturnType<typeof blank>
+
+async function thumbnail(file: File) {
+  const img = await createImageBitmap(file)
+  const canvas = document.createElement('canvas')
+  const ratio = Math.min(1, 960 / Math.max(img.width,img.height))
+  canvas.width = Math.max(1,Math.round(img.width*ratio))
+  canvas.height = Math.max(1,Math.round(img.height*ratio))
+  canvas.getContext('2d')!.drawImage(img,0,0,canvas.width,canvas.height)
+  img.close()
+  return canvas.toDataURL('image/webp',.8)
 }
 
-export interface CinematographyShot {
-  id: string
-  name: string
-  description: string
-  shotType: string
-  mood: string
-  colorPalette: string[]
-  images: string[]
-  notes: string
-  createdAt: string
-}
-
-export interface Storyboard {
-  id: string
-  title: string
-  description: string
-  panels: StoryboardPanel[]
-  createdAt: string
-}
-
-export interface StoryboardPanel {
-  id: string
-  sequenceNumber: number
-  image: string
-  description: string
-  dialogue: string
-  cameraDirection: string
-  notes: string
-}
-
-export function LocationsPage() {
-  const [locations, setLocations] = useState<Location[]>([
-    { id: '1', name: 'Downtown Coffee Shop', description: 'Warm, intimate setting with vintage decor', images: [], notes: 'Morning light through tall windows', createdAt: '2026-12-15' },
-    { id: '2', name: 'Rooftop Garden', description: 'Urban oasis overlooking the city', images: [], notes: 'Golden hour perfect for filming', createdAt: '2026-12-16' },
-  ])
-  const [searchTerm, setSearchTerm] = useState('')
-  const [selectedLocation, setSelectedLocation] = useState<Location | null>(null)
-  const [showForm, setShowForm] = useState(false)
-  const [formData, setFormData] = useState({ name: '', description: '', notes: '' })
-
-  const filtered = locations.filter(l =>
-    l.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    l.description.toLowerCase().includes(searchTerm.toLowerCase())
-  )
-
-  const handleAddLocation = () => {
-    if (formData.name.trim()) {
-      setLocations([...locations, {
-        id: Date.now().toString(),
-        name: formData.name,
-        description: formData.description,
-        notes: formData.notes,
-        images: [],
-        createdAt: new Date().toISOString().split('T')[0],
-      }])
-      setFormData({ name: '', description: '', notes: '' })
-      setShowForm(false)
-    }
+export function ProductionPage({kind,projectId,token}:{kind:Kind;projectId:string;token:string}) {
+  const [title,label,Icon] = sections[kind]
+  const [items,setItems] = useState<Asset[]>([])
+  const [query,setQuery] = useState('')
+  const [draft,setDraft] = useState<Asset|null>(null)
+  const [busy,setBusy] = useState(false)
+  const [error,setError] = useState('')
+  const [loading,setLoading] = useState(true)
+  const root = '/projects/'+projectId+'/production'
+  const path = root+'/'+kind
+  useEffect(()=>{
+    let live=true
+    request<Asset[]>(path,{},token).then(rows=>{if(live)setItems(rows)})
+      .catch(e=>{if(live)setError(e.message)}).finally(()=>{if(live)setLoading(false)})
+    return ()=>{live=false}
+  },[path,token])
+  const existing = items.find(row=>row.id===draft?.id)
+  const filtered=items.filter(row=>[row.name,row.description,row.notes,row.shotType,row.mood,...row.panels.map(p=>p.description)].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+  function patch(data:Partial<Asset>) { setDraft(d=>d && {...d,...data}) }
+  function frame(index:number,data:Partial<ReturnType<typeof panel>>) {
+    setDraft(d=>d && {...d,panels:d.panels.map((p,i)=>i===index?{...p,...data}:p)})
   }
-
-  const handleDelete = (id: string) => {
-    setLocations(locations.filter(l => l.id !== id))
-    setSelectedLocation(null)
+  async function attach(file?:File,index?:number) {
+    if(!file || !draft) return
+    setBusy(true)
+    try {
+      const image=await thumbnail(file)
+      if(index===undefined) patch({images:[...draft.images,image]})
+      else frame(index,{image})
+    } catch {setError('Could not read this photo. Try a JPEG or PNG.')}
+    finally {setBusy(false)}
   }
-
-  return (
-    <div className="page-container">
-      <div className="page-header">
-        <div>
-          <h1>Filming Locations</h1>
-          <p>Scout and document all the places in your story</p>
-        </div>
-        <button className="button primary" onClick={() => setShowForm(!showForm)}>
-          <Plus size={18} /> Add Location
+  async function save(remove=false) {
+    if(!draft || busy || (remove && !confirm('Delete “'+draft.name+'” from this project?'))) return
+    setBusy(true)
+    setError('')
+    try {
+      if(remove) await request(path+'/'+draft.id,{method:'DELETE'},token)
+      else await request(root,{method:'PUT',body:JSON.stringify(draft)},token)
+      setItems(rows=>[...(remove?[]:[draft]),...rows.filter(row=>row.id!==draft.id)])
+      setDraft(null)
+      setQuery('')
+    } catch(e) {setError(e instanceof Error?e.message:'Save failed. Please retry.')}
+    finally {setBusy(false)}
+  }
+  return <section className="production">
+    <header className="workspace-heading"><div><div className="eyebrow">Visual development</div><h1>{title}</h1></div>
+      {!draft && <button className="button primary" onClick={()=>setDraft(blank(kind))}><Plus size={16}/>New {label}</button>}
+    </header>
+    {error && <p role="alert">{error}</p>}
+    {!draft ? <>
+      <label className="workspace-search"><Search size={16}/><input aria-label={'Search '+title} placeholder={'Search '+title.toLowerCase()} value={query} onChange={e=>setQuery(e.target.value)}/></label>
+      <div className="slates">{filtered.map(row=>{
+        const image=row.images[0] || row.panels.find(p=>p.image)?.image
+        return <button key={row.id} onClick={()=>setDraft(row)}>
+          <div className="still">{image?<img alt="" src={image}/>:<Icon size={34}/>}</div>
+          <div className="slate-info"><small>{[row.createdAt,row.shotType,row.mood,row.panels.length?row.panels.length+' panels':''].filter(Boolean).join(' · ')}</small>
+          <h2>{row.name}</h2><p>{row.description}</p></div>
+          <div className="swatches">{row.palette.map((color,i)=><span key={i} style={{background:color}}/>)}</div>
         </button>
-      </div>
-
-      {showForm && (
-        <div className="form-panel">
-          <h3>New Location</h3>
-          <div className="form-group">
-            <label>Location Name</label>
-            <input
-              type="text"
-              value={formData.name}
-              onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-              placeholder="e.g., Downtown Coffee Shop"
-            />
-          </div>
-          <div className="form-group">
-            <label>Description</label>
-            <textarea
-              value={formData.description}
-              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-              placeholder="Describe the location, mood, and atmosphere"
-              rows={3}
-            />
-          </div>
-          <div className="form-group">
-            <label>Production Notes</label>
-            <textarea
-              value={formData.notes}
-              onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-              placeholder="Lighting conditions, logistics, permissions, etc."
-              rows={2}
-            />
-          </div>
-          <div className="form-actions">
-            <button className="button secondary" onClick={() => { setShowForm(false); setFormData({ name: '', description: '', notes: '' }) }}>Cancel</button>
-            <button className="button primary" onClick={handleAddLocation}>Create Location</button>
-          </div>
+      })}</div>
+      {!filtered.length && !error && <div className="workspace-empty"><Icon size={32}/><h2>{loading?'Loading…':query?'No matches':'Add your first '+label}</h2></div>}
+    </> : <form className="asset-editor" onSubmit={e=>{e.preventDefault();void save()}}>
+      <fieldset disabled={busy}>
+        <div className="asset-actions">
+          <button type="button" className="button outline" onClick={()=>{if(JSON.stringify(existing)===JSON.stringify(draft)||confirm('Discard this draft?')){setDraft(null);setError('')}}}>Cancel</button>
+          {existing && <button type="button" className="button danger" onClick={()=>void save(true)}><Trash2 size={14}/>Delete</button>}
+          <button className="button primary" disabled={!draft.name.trim()}>Save {label}</button>
         </div>
-      )}
-
-      <div className="page-content-layout">
-        <div className="content-main">
-          <div className="search-bar">
-            <Search size={18} />
-            <input
-              type="text"
-              placeholder="Search locations..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
-          </div>
-
-          <div className="locations-grid">
-            {filtered.map(location => (
-              <div
-                key={location.id}
-                className={`location-card ${selectedLocation?.id === location.id ? 'active' : ''}`}
-                onClick={() => setSelectedLocation(location)}
-              >
-                <div className="location-thumbnail">
-                  <MapPin size={48} />
-                </div>
-                <div className="location-info">
-                  <h3>{location.name}</h3>
-                  <p>{location.description}</p>
-                  <small>{location.createdAt}</small>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {selectedLocation && (
-          <div className="detail-panel">
-            <div className="detail-header">
-              <h2>{selectedLocation.name}</h2>
-              <div className="detail-actions">
-                <button className="icon-button"><Edit2 size={18} /></button>
-                <button className="icon-button danger" onClick={() => handleDelete(selectedLocation.id)}><Trash2 size={18} /></button>
-              </div>
-            </div>
-
-            <div className="detail-section">
-              <h4>Description</h4>
-              <p>{selectedLocation.description}</p>
-            </div>
-
-            <div className="detail-section">
-              <h4>Production Notes</h4>
-              <p>{selectedLocation.notes}</p>
-            </div>
-
-            <div className="detail-section">
-              <h4>Reference Images</h4>
-              <div className="image-upload">
-                <button className="button secondary">
-                  <Upload size={16} /> Add Photos
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
-export function CinematographyPage() {
-  const [shots, setShots] = useState<CinematographyShot[]>([
-    { id: '1', name: 'Opening Wide Shot', description: 'Establishing shot of the city', shotType: 'Wide', mood: 'Contemplative', colorPalette: ['#2C3E50', '#34495E', '#95A5A6'], images: [], notes: 'Early morning, soft light', createdAt: '2026-12-15' },
-    { id: '2', name: 'Close-up Portrait', description: 'Character moment', shotType: 'Close-up', mood: 'Intimate', colorPalette: ['#E8D5C4', '#D4A574', '#8B6F47'], images: [], notes: 'Natural window light', createdAt: '2026-12-16' },
-  ])
-  const [searchTerm, setSearchTerm] = useState('')
-  const [selectedShot, setSelectedShot] = useState<CinematographyShot | null>(null)
-  const [showForm, setShowForm] = useState(false)
-  const [formData, setFormData] = useState({ name: '', description: '', shotType: '', mood: '', notes: '' })
-
-  const filtered = shots.filter(s =>
-    s.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    s.shotType.toLowerCase().includes(searchTerm.toLowerCase())
-  )
-
-  const handleAddShot = () => {
-    if (formData.name.trim()) {
-      setShots([...shots, {
-        id: Date.now().toString(),
-        name: formData.name,
-        description: formData.description,
-        shotType: formData.shotType,
-        mood: formData.mood,
-        colorPalette: ['#2C3E50', '#34495E', '#95A5A6'],
-        notes: formData.notes,
-        images: [],
-        createdAt: new Date().toISOString().split('T')[0],
-      }])
-      setFormData({ name: '', description: '', shotType: '', mood: '', notes: '' })
-      setShowForm(false)
-    }
-  }
-
-  const handleDelete = (id: string) => {
-    setShots(shots.filter(s => s.id !== id))
-    setSelectedShot(null)
-  }
-
-  return (
-    <div className="page-container">
-      <div className="page-header">
-        <div>
-          <h1>Cinematography</h1>
-          <p>Plan shots, lighting, and visual style</p>
-        </div>
-        <button className="button primary" onClick={() => setShowForm(!showForm)}>
-          <Plus size={18} /> New Shot
-        </button>
-      </div>
-
-      {showForm && (
-        <div className="form-panel">
-          <h3>New Cinematography Shot</h3>
-          <div className="form-row">
-            <div className="form-group">
-              <label>Shot Name</label>
-              <input
-                type="text"
-                value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                placeholder="e.g., Opening Wide Shot"
-              />
-            </div>
-            <div className="form-group">
-              <label>Shot Type</label>
-              <select
-                value={formData.shotType}
-                onChange={(e) => setFormData({ ...formData, shotType: e.target.value })}
-              >
-                <option value="">Select type</option>
-                <option value="Wide">Wide Shot</option>
-                <option value="Medium">Medium Shot</option>
-                <option value="Close-up">Close-up</option>
-                <option value="Extreme Close-up">Extreme Close-up</option>
-                <option value="Overhead">Overhead</option>
-              </select>
-            </div>
-            <div className="form-group">
-              <label>Mood</label>
-              <input
-                type="text"
-                value={formData.mood}
-                onChange={(e) => setFormData({ ...formData, mood: e.target.value })}
-                placeholder="e.g., Contemplative, Energetic"
-              />
-            </div>
-          </div>
-          <div className="form-group">
-            <label>Description</label>
-            <textarea
-              value={formData.description}
-              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-              placeholder="Describe what happens in this shot"
-              rows={3}
-            />
-          </div>
-          <div className="form-group">
-            <label>Technical Notes</label>
-            <textarea
-              value={formData.notes}
-              onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-              placeholder="Lighting, camera settings, lens, movement, etc."
-              rows={2}
-            />
-          </div>
-          <div className="form-actions">
-            <button className="button secondary" onClick={() => { setShowForm(false); setFormData({ name: '', description: '', shotType: '', mood: '', notes: '' }) }}>Cancel</button>
-            <button className="button primary" onClick={handleAddShot}>Create Shot</button>
-          </div>
-        </div>
-      )}
-
-      <div className="page-content-layout">
-        <div className="content-main">
-          <div className="search-bar">
-            <Search size={18} />
-            <input
-              type="text"
-              placeholder="Search shots..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
-          </div>
-
-          <div className="shots-grid">
-            {filtered.map(shot => (
-              <div
-                key={shot.id}
-                className={`shot-card ${selectedShot?.id === shot.id ? 'active' : ''}`}
-                onClick={() => setSelectedShot(shot)}
-              >
-                <div className="shot-thumbnail">
-                  <div className="color-palette">
-                    {shot.colorPalette.map((color, i) => (
-                      <div key={i} className="color-swatch" style={{ backgroundColor: color }} />
-                    ))}
-                  </div>
-                  <Camera size={40} />
-                </div>
-                <div className="shot-info">
-                  <h3>{shot.name}</h3>
-                  <div className="shot-meta">
-                    <span className="badge">{shot.shotType}</span>
-                    <span className="mood-badge">{shot.mood}</span>
-                  </div>
-                  <small>{shot.description}</small>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {selectedShot && (
-          <div className="detail-panel">
-            <div className="detail-header">
-              <h2>{selectedShot.name}</h2>
-              <div className="detail-actions">
-                <button className="icon-button"><Edit2 size={18} /></button>
-                <button className="icon-button danger" onClick={() => handleDelete(selectedShot.id)}><Trash2 size={18} /></button>
-              </div>
-            </div>
-
-            <div className="detail-section">
-              <div className="meta-info">
-                <div><strong>Shot Type:</strong> {selectedShot.shotType}</div>
-                <div><strong>Mood:</strong> {selectedShot.mood}</div>
-              </div>
-            </div>
-
-            <div className="detail-section">
-              <h4>Color Palette</h4>
-              <div className="palette-display">
-                {selectedShot.colorPalette.map((color, i) => (
-                  <div key={i} className="palette-color" style={{ backgroundColor: color }} title={color} />
-                ))}
-              </div>
-            </div>
-
-            <div className="detail-section">
-              <h4>Description</h4>
-              <p>{selectedShot.description}</p>
-            </div>
-
-            <div className="detail-section">
-              <h4>Technical Notes</h4>
-              <p>{selectedShot.notes}</p>
-            </div>
-
-            <div className="detail-section">
-              <h4>Reference Images</h4>
-              <div className="image-upload">
-                <button className="button secondary">
-                  <Upload size={16} /> Add Inspiration
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
-export function StoryboardsPage() {
-  const [storyboards, setStoryboards] = useState<Storyboard[]>([
-    {
-      id: '1',
-      title: 'Opening Sequence',
-      description: 'First 2 minutes of the film',
-      createdAt: '2026-12-15',
-      panels: [
-        { id: '1', sequenceNumber: 1, image: '', description: 'Wide establishing shot', dialogue: '', cameraDirection: 'Pan right', notes: 'Morning light' },
-        { id: '2', sequenceNumber: 2, image: '', description: 'Character enters frame', dialogue: 'Hello', cameraDirection: 'Tracking shot', notes: 'Follow movement' },
-      ]
-    }
-  ])
-  const [selectedStoryboard, setSelectedStoryboard] = useState<Storyboard | null>(null)
-  const [showForm, setShowForm] = useState(false)
-  const [searchTerm, setSearchTerm] = useState('')
-  const [formData, setFormData] = useState({ title: '', description: '' })
-
-  const filtered = storyboards.filter(s =>
-    s.title.toLowerCase().includes(searchTerm.toLowerCase())
-  )
-
-  const handleAddStoryboard = () => {
-    if (formData.title.trim()) {
-      setStoryboards([...storyboards, {
-        id: Date.now().toString(),
-        title: formData.title,
-        description: formData.description,
-        createdAt: new Date().toISOString().split('T')[0],
-        panels: [
-          { id: '1', sequenceNumber: 1, image: '', description: '', dialogue: '', cameraDirection: '', notes: '' },
-        ]
-      }])
-      setFormData({ title: '', description: '' })
-      setShowForm(false)
-    }
-  }
-
-  const handleDelete = (id: string) => {
-    setStoryboards(storyboards.filter(s => s.id !== id))
-    if (selectedStoryboard?.id === id) setSelectedStoryboard(null)
-  }
-
-  return (
-    <div className="page-container">
-      <div className="page-header">
-        <div>
-          <h1>Storyboards</h1>
-          <p>Visualize your scenes shot by shot</p>
-        </div>
-        <button className="button primary" onClick={() => setShowForm(!showForm)}>
-          <Plus size={18} /> New Storyboard
-        </button>
-      </div>
-
-      {showForm && (
-        <div className="form-panel">
-          <h3>New Storyboard</h3>
-          <div className="form-group">
-            <label>Title</label>
-            <input
-              type="text"
-              value={formData.title}
-              onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-              placeholder="e.g., Opening Sequence"
-            />
-          </div>
-          <div className="form-group">
-            <label>Description</label>
-            <textarea
-              value={formData.description}
-              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-              placeholder="Describe the sequence"
-              rows={3}
-            />
-          </div>
-          <div className="form-actions">
-            <button className="button secondary" onClick={() => { setShowForm(false); setFormData({ title: '', description: '' }) }}>Cancel</button>
-            <button className="button primary" onClick={handleAddStoryboard}>Create Storyboard</button>
-          </div>
-        </div>
-      )}
-
-      <div className="page-content-layout">
-        <div className="content-main">
-          <div className="search-bar">
-            <Search size={18} />
-            <input
-              type="text"
-              placeholder="Search storyboards..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
-          </div>
-
-          <div className="storyboards-grid">
-            {filtered.map(storyboard => (
-              <div
-                key={storyboard.id}
-                className={`storyboard-card ${selectedStoryboard?.id === storyboard.id ? 'active' : ''}`}
-                onClick={() => setSelectedStoryboard(storyboard)}
-              >
-                <div className="storyboard-preview">
-                  <Grid3x3 size={48} />
-                  <span className="panel-count">{storyboard.panels.length} panels</span>
-                </div>
-                <div className="storyboard-info">
-                  <h3>{storyboard.title}</h3>
-                  <p>{storyboard.description}</p>
-                  <small>{storyboard.createdAt}</small>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {selectedStoryboard && (
-          <div className="detail-panel">
-            <div className="detail-header">
-              <h2>{selectedStoryboard.title}</h2>
-              <div className="detail-actions">
-                <button className="icon-button"><Edit2 size={18} /></button>
-                <button className="icon-button danger" onClick={() => handleDelete(selectedStoryboard.id)}><Trash2 size={18} /></button>
-              </div>
-            </div>
-
-            <div className="detail-section">
-              <h4>Description</h4>
-              <p>{selectedStoryboard.description}</p>
-            </div>
-
-            <div className="detail-section">
-              <h4>Panels ({selectedStoryboard.panels.length})</h4>
-              <div className="panels-list">
-                {selectedStoryboard.panels.map(panel => (
-                  <div key={panel.id} className="panel-item">
-                    <div className="panel-number">{panel.sequenceNumber}</div>
-                    <div className="panel-thumbnail">
-                      <Eye size={32} />
-                    </div>
-                    <div className="panel-details">
-                      <p>{panel.description}</p>
-                      {panel.dialogue && <small>"{panel.dialogue}"</small>}
-                      {panel.cameraDirection && <small>📹 {panel.cameraDirection}</small>}
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <button className="button secondary full-width" style={{ marginTop: '12px' }}>
-                <Plus size={16} /> Add Panel
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  )
+        <label>Name<input autoFocus required maxLength={160} value={draft.name} onChange={e=>patch({name:e.target.value})}/></label>
+        <label>Description<textarea value={draft.description} onChange={e=>patch({description:e.target.value})}/></label>
+        {kind==='cinematography' && <>
+          <label>Shot type<select value={draft.shotType} onChange={e=>patch({shotType:e.target.value})}><option value="">Select type</option>{['Wide','Medium','Close-up','Extreme Close-up','Overhead'].map(t=><option key={t}>{t}</option>)}</select></label>
+          <label>Mood<input value={draft.mood} onChange={e=>patch({mood:e.target.value})}/></label>
+          <div>Palette {draft.palette.map((c,i)=><input key={i} aria-label={'Colour '+(i+1)} type="color" value={c} onChange={e=>patch({palette:draft.palette.map((v,j)=>j===i?e.target.value:v)})}/>)}</div>
+        </>}
+        <label>Notes<textarea value={draft.notes} onChange={e=>patch({notes:e.target.value})}/></label>
+        {kind!=='storyboards' && <><label>Add a reference photo (saved at up to 960 px)<input type="file" accept="image/*" onChange={e=>void attach(e.target.files?.[0])}/></label>
+          <div className="slates">{draft.images.map((image,i)=><div key={i}><img src={image} alt={'Reference '+(i+1)}/><button type="button" className="button outline" onClick={()=>patch({images:draft.images.filter((_,j)=>j!==i)})}>Remove</button></div>)}</div></>}
+        {draft.panels.map((p,i)=><article key={i}>
+          <div><h2>Panel {i+1}</h2>{p.image && <img alt="" src={p.image}/>}<label>Frame<input type="file" accept="image/*" onChange={e=>void attach(e.target.files?.[0],i)}/></label></div>
+          <div>{(['description','dialogue','cameraDirection','notes'] as const).map((field,j)=><label key={field}>{['Action','Dialogue','Camera direction','Notes'][j]}<input value={p[field]} onChange={e=>frame(i,{[field]:e.target.value})}/></label>)}
+          <button type="button" className="button outline" onClick={()=>patch({panels:draft.panels.filter((_,j)=>i!==j)})}><X size={14}/>Remove panel</button></div>
+        </article>)}
+        {kind==='storyboards' && <button type="button" className="button outline" onClick={()=>patch({panels:[...draft.panels,panel()]})}>Add panel</button>}
+      </fieldset>
+    </form>}
+  </section>
 }

@@ -98,6 +98,11 @@ def initialize_database() -> None:
                 genre TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'in development',
                 archived_at TEXT, cover_image TEXT, last_opened_at TEXT
             );
+            CREATE TABLE IF NOT EXISTS production_assets (
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL,
+                PRIMARY KEY(project_id,kind,id)
+            );
             CREATE TABLE IF NOT EXISTS recordings (
                 id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                 filename TEXT NOT NULL, path TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '',
@@ -881,6 +886,7 @@ def duplicate_project(project_id: str, _: str = Depends(require_auth)) -> dict[s
                      scene["estimated_minutes"], scene["development_status"], scene["sort_order"],
                      document_ids.get(scene["screenplay_document_id"])),
                 )
+            conn.execute("INSERT INTO production_assets SELECT ?,kind,id,payload FROM production_assets WHERE project_id=?", (new_id, project_id))
             story_settings = conn.execute(
                 "SELECT structure,episode_label FROM project_story_settings WHERE project_id=?", (project_id,)
             ).fetchone()
@@ -1988,6 +1994,8 @@ def project_backup_manifest(conn: sqlite3.Connection, project_id: str) -> dict[s
         "references": references,
         "character_profiles": character_profiles,
         "scenes": scenes,
+        "production_assets": [json.loads(row[0]) for row in conn.execute(
+            "SELECT payload FROM production_assets WHERE project_id=? ORDER BY rowid", (project_id,))],
         "story_settings": dict(story_settings) if story_settings else None,
         "visual_collections": collections,
         "visual_references": visual_references,
@@ -2200,6 +2208,15 @@ async def restore_project_backup(
                              str(version.get("created_at", stamp))[:50]),
                         )
 
+                assets = manifest.get("production_assets", [])
+                if not isinstance(assets, list):
+                    raise HTTPException(400, "Invalid production assets.")
+                for item in assets:
+                    try:
+                        asset = ProductionAsset.model_validate(item)
+                        insert_asset(conn, project_id, asset)
+                    except (ValueError, sqlite3.IntegrityError):
+                        raise HTTPException(400, "Invalid or duplicate production asset.")
                 story_settings = manifest.get("story_settings")
                 if story_settings is not None:
                     if not isinstance(story_settings, dict) or story_settings.get("structure") not in {
@@ -2903,3 +2920,66 @@ def restore_document_version(
              version["content"], "user", stamp, stamp),
         )
         return row_dict(conn.execute("SELECT * FROM documents WHERE id=?", (restored_id,)).fetchone())
+
+
+class ProductionPanel(BaseModel):
+    description: str = ""
+    dialogue: str = ""
+    cameraDirection: str = ""
+    notes: str = ""
+    image: str = ""
+
+
+class ProductionAsset(BaseModel):
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
+    kind: str = Field(pattern="^(locations|cinematography|storyboards)$")
+    name: str = Field(min_length=1, max_length=160)
+    description: str = ""
+    notes: str = ""
+    createdAt: str
+    shotType: str = ""
+    mood: str = ""
+    palette: list[str] = Field(default_factory=list)
+    images: list[str] = Field(default_factory=list)
+    panels: list[ProductionPanel] = Field(default_factory=list)
+
+
+def insert_asset(conn: sqlite3.Connection, project_id: str, asset: ProductionAsset, update: bool = False):
+    payload = asset.model_dump_json()
+    if len(payload.encode()) > 4_000_000:
+        raise HTTPException(413, "Reduce the number of images in this entry.")
+    images = asset.images + [panel.image for panel in asset.panels if panel.image]
+    if any(not re.fullmatch(r"data:image/webp;base64,[A-Za-z0-9+/]+=*", image) for image in images):
+        raise HTTPException(400, "Only embedded WebP images are supported.")
+    if any(not re.fullmatch(r"#[a-fA-F0-9]{6}", color) for color in asset.palette):
+        raise HTTPException(400, "Invalid palette.")
+    statement = "INSERT INTO production_assets(project_id,kind,id,payload) VALUES(?,?,?,?)"
+    if update:
+        statement += " ON CONFLICT(project_id,kind,id) DO UPDATE SET payload=excluded.payload"
+    conn.execute(statement, (project_id, asset.kind, asset.id, payload))
+
+
+@app.get("/api/projects/{project_id}/production/{kind}")
+def production_list(project_id: str, kind: str, _: str = Depends(require_auth)):
+    with database() as conn:
+        require_project(conn, project_id)
+        return [json.loads(row[0]) for row in conn.execute(
+            "SELECT payload FROM production_assets WHERE project_id=? AND kind=? ORDER BY rowid DESC",
+            (project_id, kind))]
+
+
+@app.put("/api/projects/{project_id}/production")
+def production_save(project_id: str, body: ProductionAsset, _: str = Depends(require_auth)):
+    with database() as conn:
+        require_project(conn, project_id)
+        insert_asset(conn, project_id, body, update=True)
+        return {"status": "saved"}
+
+
+@app.delete("/api/projects/{project_id}/production/{kind}/{asset_id}")
+def production_delete(project_id: str, kind: str, asset_id: str, _: str = Depends(require_auth)):
+    with database() as conn:
+        require_project(conn, project_id)
+        conn.execute("DELETE FROM production_assets WHERE project_id=? AND kind=? AND id=?",
+                     (project_id, kind, asset_id))
+        return {"status": "deleted"}
