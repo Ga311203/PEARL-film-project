@@ -38,6 +38,28 @@ class PearlApiTests(unittest.TestCase):
         self.environment.stop()
         self.temp_dir.cleanup()
 
+    def test_context_prioritizes_late_passages_and_scopes_scene_details(self):
+        def post(path, **data):
+            result = self.client.post("/api/projects" + path, headers=self.headers, json=data)
+            self.assertEqual(result.status_code, 201, result.text[:200])
+            return result.json()["id"]
+
+        film = post("", name="Island")
+        other = post("", name="Mountain")
+        post(f"/{other}/scenes", title="Separate scene", emotional_tone="unrelated sentiment")
+        scene = post(f"/{film}/scenes", title="Crossing", emotional_tone="uncertainty")
+        person = post(f"/{film}/ideas", title="Mara", category="character")
+        post(f"/{film}/connections", source_id=scene, target_id=person, label="features")
+        post(f"/{film}/documents", title="Draft", doc_type="screenplay scene", prompt="manual",
+             content="Quiet. " * 6000 + "Underwater lantern")
+        with main.database() as conn:
+            context = main.project_context(conn, film, "Where is the lantern?")
+        self.assertIn("Underwater lantern", context)
+        self.assertIn("uncertainty", context)
+        self.assertIn("Crossing → features → Mara", context)
+        self.assertNotIn("unrelated sentiment", context)
+        self.assertLessEqual(len(context), 30000)
+
     def test_production_assets_follow_project_lifecycle(self):
         headers = self.headers
         root = "/api/projects"
