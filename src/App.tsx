@@ -1,3 +1,4 @@
+import {Tools,WriterShelf,usePlace,suggest} from './StudioTools'
 import {
   LogOut, Activity, ArrowDownToLine, AudioLines, BookOpen, Check, ChevronDown, CircleHelp,
   Clapperboard, Columns3, FileText, Film, Focus, Headphones, Images, LayoutGrid, Lightbulb, Link2, LoaderCircle, LockKeyhole,
@@ -9,9 +10,12 @@ import {
   type Connection as FlowConnection, type Edge, type Node, type NodeProps,
   Handle, Position, applyEdgeChanges, applyNodeChanges,
 } from '@xyflow/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy,Suspense,useLayoutEffect,useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, api, type DocumentVersion, type GlobalMemory, type Idea, type InboxItem, type Memory, type Project, type Recording, type SearchResults, type Settings, type TimelineEvent, type VisualReference } from './api'
-import { CharacterUniverse, StoryCorkboard, VisualInspiration, VoiceArchive } from './workspaces'
+const CharacterUniverse=lazy(()=>import('./workspaces').then(m=>({default:m.CharacterUniverse})))
+const StoryCorkboard=lazy(()=>import('./workspaces').then(m=>({default:m.StoryCorkboard})))
+const VisualInspiration=lazy(()=>import('./workspaces').then(m=>({default:m.VisualInspiration})))
+const VoiceArchive=lazy(()=>import('./workspaces').then(m=>({default:m.VoiceArchive})))
 import { ProductionPage } from './pages'
 
 type View = 'home' | 'projects' | 'map' | 'partner' | 'writing' | 'inbox' | 'global' | 'timeline' | 'voice' | 'characters' | 'corkboard' | 'inspiration' | 'locations' | 'cinematography' | 'storyboards'
@@ -116,11 +120,33 @@ function App() {
   const [notice, setNotice] = useState('')
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem('pearl-theme') === 'dark')
   const [creating, setCreating] = useState(false)
+  const [mood,chooseMood]=usePlace<string>('mood','forest')
+  const [layout,arrange]=usePlace<string>('layout','cinema')
+  useEffect(()=>{document.documentElement.dataset.mood=mood},[mood])
+  useEffect(()=>{
+    document.title=token?viewTitles[view]+' · PEARL Studio':'PEARL Studio'
+  },[token,view])
   useEffect(() => {
     document.querySelector('.page-scroll')?.scrollTo({ top: 0, behavior: 'instant' })
   }, [view,projectId])
   const [menuOpen, setMenuOpen] = useState(false)
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(()=>localStorage.getItem('pearl-nav')==='compact')
+  const [folded,fold]=usePlace<string>('nav-fold','')
+  function section(key:string,label:string,items:View[]){
+    const visible=menuOpen||sidebarCollapsed||items.includes(view)||!folded.includes(key)
+    return <button className="nav-label nav-section-label fold" aria-expanded={visible} disabled={menuOpen||items.includes(view)} onClick={()=>fold(visible?folded+key:folded.replace(key,''))}>{label}<ChevronDown size={12}/></button>
+  }
+  const [jump,setJump]=useState(0)
+  useEffect(()=>localStorage.setItem('pearl-nav',sidebarCollapsed?'compact':'wide'),[sidebarCollapsed])
+  useEffect(()=>{
+    const main=document.querySelector<HTMLElement>('.page-scroll')
+    if(!main||!projectId||!memory||memory.project.id!==projectId||view==='home')return
+    const key='pearl:scroll:'+projectId+view
+    const frame=requestAnimationFrame(()=>{main.scrollTop=Number(localStorage.getItem(key))||0})
+    const save=()=>localStorage.setItem(key,String(main.scrollTop))
+    main.addEventListener('scroll',save)
+    return()=>{cancelAnimationFrame(frame);main.removeEventListener('scroll',save)}
+  },[projectId,view,memory?.project.id])
   const [helpOpen, setHelpOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false)
@@ -142,9 +168,14 @@ function App() {
     setMemory(null)
   }
 
+  const activeProject=useRef(projectId)
+  activeProject.current=token?projectId:""
+  const refreshSerial=useRef(0)
   const refresh = useCallback(async (id = projectId) => {
+    const serial=++refreshSerial.current
     if (!token || !id) return
     const result = await api.memory(token, id)
+    if(activeProject.current!==id||serial!==refreshSerial.current)return
     setMemory(result)
     const updatedProjects = await api.projects(token)
     setProjects(updatedProjects)
@@ -177,6 +208,7 @@ function App() {
   useEffect(() => {
     if (!token || !projectId) return
     let alive = true
+    setMemory(previous=>previous?.project.id===projectId?previous:null)
     api.memory(token, projectId).then((result) => alive && setMemory(result)).catch((problem: unknown) => alive && setError(messageFrom(problem)))
     return () => { alive = false }
   }, [token, projectId])
@@ -189,6 +221,7 @@ function App() {
   useEffect(() => {
     if (!token) return
     const handleShortcut = (event: KeyboardEvent) => {
+      if(document.querySelector('dialog[open]'))return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setGlobalSearchOpen(true)
@@ -279,6 +312,7 @@ function App() {
       setProjects((current) => current.map((item) => item.id === projectIdToUpdate
         ? { ...item, cover_image: result.cover_image }
         : item))
+      setMemory(prev=>prev?.project.id===projectIdToUpdate?{...prev,project:{...prev.project,cover_image:result.cover_image}}:prev)
       setNotice('Project cover updated.')
     } catch (problem) { setError(messageFrom(problem)) }
   }
@@ -309,20 +343,31 @@ function App() {
   function navigate(nextView: View) {
     setView(nextView)
     setMenuOpen(false)
+    if(projectId && ['characters','corkboard','inspiration'].includes(view))void refresh().catch(e=>setError(messageFrom(e)))
     if (projectId && nextView !== 'home' && nextView !== 'projects') {
       const session = { projectId, view: nextView }
+      localStorage.setItem('pearl:last'+projectId,nextView)
       setLastSession(session)
       localStorage.setItem('pearl-last-session', JSON.stringify(session))
     }
   }
 
   function selectProject(nextProjectId: string, nextView: View = 'home') {
+    if(nextProjectId!==projectId)setMemory(null)
+    setJump(n=>n+1)
     setProjectId(nextProjectId)
     setView(nextView)
     setMenuOpen(false)
     const openedAt = new Date().toISOString()
     setProjects((current) => current.map((item) => item.id === nextProjectId ? { ...item, last_opened_at: openedAt } : item))
     void api.openProject(token, nextProjectId).catch((problem) => setError(messageFrom(problem)))
+    if(nextView==='home'){
+      const view=localStorage.getItem('pearl:last'+nextProjectId) as View
+      setLastSession(view?{view,projectId:nextProjectId}:null)
+      localStorage.setItem('pearl-last-session',JSON.stringify({view:view||'home',projectId:nextProjectId}))
+      return
+    }
+    localStorage.setItem('pearl:last'+nextProjectId,nextView)
     const session = { projectId: nextProjectId, view: nextView }
     setLastSession(session)
     localStorage.setItem('pearl-last-session', JSON.stringify(session))
@@ -360,8 +405,8 @@ function App() {
   const project = projects.find((item) => item.id === projectId)
 
   return (
-    <div className="app-shell">
-      <aside className={`sidebar ${menuOpen ? 'mobile-open' : ''} ${sidebarCollapsed ? 'collapsed' : ''}`}>
+    <div className="app-shell" data-layout={layout}>
+      <aside className={`sidebar ${menuOpen ? 'mobile-open' : ''} ${sidebarCollapsed && !menuOpen ? 'collapsed' : ''}`}>
         <div className="brand-row"><div className="brand-mark"><span>p</span></div><div className="brand-name">PEARL<span>STUDIO</span></div><button className="icon-button sidebar-collapse" onClick={() => setSidebarCollapsed((value) => !value)} aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}><Menu size={17} /></button><button className="icon-button mobile-close" onClick={() => setMenuOpen(false)} aria-label="Close menu"><X size={18} /></button></div>
         <button className="project-switcher" aria-label="Switch project" onClick={() => navigate('projects')}><div className="project-avatar">{project?.name.slice(0, 1) ?? 'P'}</div><span className="switcher-copy"><small>YOUR PROJECT</small><strong>{project?.name ?? 'Loading project'}</strong></span><ChevronDown size={15} /></button>
         <nav className="main-nav" aria-label="Main navigation">
@@ -370,20 +415,20 @@ function App() {
           <NavButton active={view === 'projects'} icon={<Clapperboard size={17} />} label="Projects" onClick={() => navigate('projects')} />
           <NavButton active={view === 'inbox'} icon={<AudioLines size={17} />} label="Creative inbox" onClick={() => navigate('inbox')} />
           <NavButton active={view === 'voice'} icon={<Headphones size={17} />} label="Voice archive" onClick={() => navigate('voice')} />
-          <div className="nav-label nav-section-label">STORY DEVELOPMENT</div>
+          {section('s','STORY DEVELOPMENT',['map', 'characters', 'corkboard', 'timeline', 'writing'])}<div className="nav-children">
           <NavButton active={view === 'map'} icon={<Map size={17} />} label="Creative universe" onClick={() => navigate('map')} count={memory?.ideas.length} />
           <NavButton active={view === 'characters'} icon={<UsersRound size={17} />} label="Character universe" onClick={() => navigate('characters')} />
           <NavButton active={view === 'corkboard'} icon={<Columns3 size={17} />} label="Story corkboard" onClick={() => navigate('corkboard')} />
           <NavButton active={view === 'timeline'} icon={<Activity size={17} />} label="Story timeline" onClick={() => navigate('timeline')} />
-          <NavButton active={view === 'writing'} icon={<FileText size={17} />} label="Screenplay" onClick={() => navigate('writing')} count={memory?.documents.length} />
-          <div className="nav-label nav-section-label">VISUAL DEVELOPMENT</div>
+          <NavButton active={view === 'writing'} icon={<FileText size={17} />} label="Screenplay" onClick={() => navigate('writing')} count={memory?.documents.length} /></div>
+          {section('v','VISUAL DEVELOPMENT',['inspiration', 'locations', 'cinematography', 'storyboards'])}<div className="nav-children">
           <NavButton active={view === 'inspiration'} icon={<Images size={17} />} label="Inspiration board" onClick={() => navigate('inspiration')} />
           <NavButton active={view === 'locations'} icon={<MapPin size={17} />} label="Locations" onClick={() => navigate('locations')} />
           <NavButton active={view === 'cinematography'} icon={<Camera size={17} />} label="Cinematography" onClick={() => navigate('cinematography')} />
-          <NavButton active={view === 'storyboards'} icon={<Grid3x3 size={17} />} label="Storyboards" onClick={() => navigate('storyboards')} />
-          <div className="nav-label nav-section-label">TOOLS</div>
+          <NavButton active={view === 'storyboards'} icon={<Grid3x3 size={17} />} label="Storyboards" onClick={() => navigate('storyboards')} /></div>
+          {section('t','TOOLS',['partner', 'global'])}<div className="nav-children">
           <NavButton active={view === 'partner'} icon={<Sparkles size={17} />} label="AI creative partner" onClick={() => navigate('partner')} />
-          <NavButton active={view === 'global'} icon={<Lightbulb size={17} />} label="Global creative memory" onClick={() => navigate('global')} />
+          <NavButton active={view === 'global'} icon={<Lightbulb size={17} />} label="Global creative memory" onClick={() => navigate('global')} /></div>
         </nav>
         <div className="nav-label project-label">YOUR PROJECTS <button className="small-icon-button" onClick={() => {navigate('home'); setCreating(true)}} aria-label="Create a project" ><Plus size={15} /></button></div>
         <div className="story-list">{projects.filter((item) => !item.archived_at).map((item) => <button key={item.id} className={`story-item ${item.id === projectId ? 'selected' : ''}`} onClick={() => selectProject(item.id)}><span className="story-dot" />{item.name}</button>)}</div>
@@ -394,16 +439,17 @@ function App() {
       </aside>
       {menuOpen && <button className="mobile-backdrop" onClick={() => setMenuOpen(false)} aria-label="Close navigation" />}
       <main className="main-content">
-        <header className="topbar"><button className="icon-button mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Open menu"><Menu size={19} /></button><div className="breadcrumbs"><span>Studio</span><span className="crumb-slash">/</span><strong>{viewTitles[view]}</strong></div><div className="topbar-actions"><button className="global-search-trigger" onClick={() => setGlobalSearchOpen(true)} aria-label="Search all creative work"><Search size={14} /><span>Search</span><kbd>⌘K</kbd></button><div className="save-status"><LockKeyhole size={12} /> Private workspace</div><button className="icon-button help-button" title="Help and setup" aria-label="Help and setup" onClick={() => setHelpOpen(true)}><CircleHelp size={18} /></button><button className="theme-toggle" onClick={() => setDarkMode((value) => !value)} aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>{darkMode ? <Sun size={16} /> : <Moon size={16} />}</button><button className="topbar-avatar" onClick={() => setSettingsOpen(true)} aria-label="Open settings">{settings.display_name.slice(0, 1).toUpperCase()}</button></div></header>
-        <div className="page-scroll" data-view={view}>
+        <header className="topbar"><button className="icon-button mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Open menu"><Menu size={19} /></button><div className="breadcrumbs"><span>Studio</span><span className="crumb-slash">/</span><strong>{viewTitles[view]}</strong></div><div className="topbar-actions">{memory && memory.project.id===projectId && <Tools key={projectId} memory={memory} token={token} refresh={refresh} view={view}/>}<button className="global-search-trigger" onClick={() => setGlobalSearchOpen(true)} aria-label="Search all creative work"><Search size={14} /><span>Search</span><kbd>⌘K</kbd></button><div className="save-status"><LockKeyhole size={12} /> Private workspace</div><button className="icon-button help-button" title="Help and setup" aria-label="Help and setup" onClick={() => setHelpOpen(true)}><CircleHelp size={18} /></button><button className="theme-toggle"  onClick={() => setDarkMode((value) => !value)} aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>{darkMode ? <Sun size={16} /> : <Moon size={16} />}</button><button className="topbar-avatar" onClick={() => setSettingsOpen(true)} aria-label="Open settings">{settings.display_name.slice(0, 1).toUpperCase()}</button></div></header>
+        <div key={projectId+':'+jump} className="page-scroll" data-view={view}>
           {error && <div className="global-alert" role="alert">{error}<button onClick={() => setError('')} aria-label="Dismiss error"><X size={15} /></button></div>}
           {notice && <div className="global-notice" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notice"><X size={15} /></button></div>}
           {!memory && projects.every((item) => Boolean(item.archived_at)) && (view === 'home' || view === 'projects') && <EmptyWorkspace archivedProjects={projects.filter((item) => item.archived_at)} onCreate={createProject} onRestore={restoreProject} onRestoreBackup={restoreProjectBackup} />}
           {!memory && (projects.some((item) => !item.archived_at) || ['home', 'projects', 'map', 'partner', 'writing', 'characters', 'corkboard', 'inspiration', 'timeline', 'locations', 'cinematography', 'storyboards'].includes(view)) && <div className="empty-loading"><LoaderCircle className="spin" /> Preparing your studio…</div>}
-          {memory && (view === 'home' || view === 'projects') && <Dashboard newProjectOpen={creating} setNewProjectOpen={setCreating} project={memory.project} projects={projects} memory={memory} settings={settings} lastSession={lastSession} onResume={resumeLastSession} onNavigate={navigate} onSelectProject={selectProject} onNewProject={createProject} onUpdateProject={updateProject} onDuplicateProject={duplicateProject} onArchiveProject={archiveProject} onRestoreProject={restoreProject} onDeleteProject={deleteProject} onUploadCover={uploadProjectCover} onExportBackup={exportProjectBackup} onRestoreBackup={restoreProjectBackup} onRefresh={() => refresh()} onNotice={setNotice} onError={setError} token={token} />}
-          {memory && view === 'map' && <IdeaMap memory={memory} token={token} onRefresh={() => refresh()} onError={setError} />}
+          {memory && (view === 'home' || view === 'projects') && <Dashboard newProjectOpen={creating} setNewProjectOpen={setCreating} project={memory.project} projects={projects} memory={memory} settings={settings} lastSession={lastSession} onResume={resumeLastSession} onNavigate={navigate} onSelectProject={selectProject} onNewProject={createProject} onUpdateProject={updateProject} onDuplicateProject={duplicateProject} onArchiveProject={archiveProject} onRestoreProject={restoreProject} onDeleteProject={deleteProject} onUploadCover={uploadProjectCover} onExportBackup={exportProjectBackup} onRestoreBackup={restoreProjectBackup} onRefresh={refresh} onNotice={setNotice} onError={setError} token={token} />}
+          <Suspense fallback={<div className="empty-loading">Opening workspace…</div>}>
+          {memory && view === 'map' && <IdeaMap memory={memory} token={token} onRefresh={refresh} onError={setError} />}
           {memory && view === 'characters' && <CharacterUniverse memory={memory} token={token} onError={setError} onNotice={setNotice} />}
-          {memory && view === 'corkboard' && <StoryCorkboard memory={memory} token={token} onError={setError} onNotice={setNotice} />}
+          {memory && view === 'corkboard' && <StoryCorkboard refreshProject={refresh} write={(id)=>{if(id)localStorage.setItem('pearl:doc'+projectId,id);navigate('writing')}} memory={memory} token={token} onError={setError} onNotice={setNotice} />}
           {memory && view === 'inspiration' && <VisualInspiration memory={memory} token={token} onError={setError} onNotice={setNotice} />}
           {projectId && (view === 'locations' || view === 'cinematography' || view === 'storyboards') &&
             <ProductionPage key={projectId + view} projectId={projectId} token={token} kind={view} />}
@@ -411,13 +457,14 @@ function App() {
           {view === 'voice' && <VoiceArchive token={token} onError={setError} onSelectProject={selectProject} />}
           {view === 'global' && <GlobalMemoryPage token={token} />}
           {memory && view === 'timeline' && <TimelinePage token={token} project={memory.project} />}
-          {memory && view === 'partner' && <CreativePartner memory={memory} token={token} onRefresh={() => refresh()} onError={setError} />}
-          {memory && view === 'writing' && <Screenwriting memory={memory} token={token} onRefresh={() => refresh()} onError={setError} />}
+          {memory && view === 'partner' && <CreativePartner memory={memory} token={token} onRefresh={refresh} onError={setError} />}
+          {memory && view === 'writing' && <Screenwriting memory={memory} token={token} onRefresh={refresh} onError={setError} />}
+          </Suspense>
         </div>
       </main>
       {helpOpen && <Modal title="A few notes for your studio" onClose={() => setHelpOpen(false)}><div className="help-content"><p>Your ideas, audio and drafts are stored in the private SQLite workspace on the server. They are not sent to an AI service unless you request transcription, chat, or a generated draft.</p><p>To enable those AI features, add <code>OPENAI_API_KEY</code> to the server's environment and restart the backend. See <a href="https://github.com/Ga311203/PEARL-film-project#local-setup" target="_blank" rel="noreferrer">the setup guide</a>.</p><p>Ideas marked as AI suggestions are kept separate from your original contributions. Edit a generated screenplay and save it to create a user-owned revision.</p></div></Modal>}
       {globalSearchOpen && <GlobalSearchModal token={token} projects={projects} onClose={() => setGlobalSearchOpen(false)} onSelectProject={selectProject} onNavigate={navigate} />}
-      {settingsOpen && <SettingsModal settings={settings} onSave={saveSettings} onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <SettingsModal palette={mood} arrangement={layout} settings={settings} onSave={async (form,color,order)=>{await saveSettings(form);chooseMood(color);arrange(order)}} onClose={() => setSettingsOpen(false)} />}
     </div>
   )
 }
@@ -578,19 +625,33 @@ function Dashboard({ newProjectOpen, setNewProjectOpen, project, projects, memor
   }
 
   const recentIdeas = memory.ideas.slice(0, 3)
+  const draft=memory.documents[0]
+  const person=memory.ideas.find(i=>i.category==='character')
+  const beat=memory.ideas.find(i=>i.category==='scene')
+  function openIdea(id:string){
+    localStorage.setItem('pearl:node'+project.id,id)
+    localStorage.setItem('pearl:perspective'+project.id,'universe')
+    localStorage.removeItem('pearl:camera'+project.id+'universe')
+    onNavigate('map')
+  }
   const recentProjects = projects.filter((item) => !item.archived_at)
     .sort((a, b) => (b.last_opened_at ?? b.updated_at ?? '').localeCompare(a.last_opened_at ?? a.updated_at ?? ''))
     .slice(0, 4)
   return (
     <div className="dashboard-page">
       <section className="welcome-row">
-        <div><div className="eyebrow">{new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date()).toUpperCase()} <span className="eyebrow-line" /></div><h1>{settings.greeting}, {settings.display_name}</h1><p className="welcome-copy">{settings.subtitle}</p>{lastSession && lastSession.view !== 'home' && <button className="resume-session" onClick={onResume}>Resume {viewTitles[lastSession.view]} <span>→</span></button>}</div>
+        <div><div className="eyebrow">{new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date()).toUpperCase()} <span className="eyebrow-line" /></div><h1>{settings.greeting}, {settings.display_name}</h1><p className="welcome-copy">{settings.subtitle}</p>{lastSession && lastSession.projectId===project.id && lastSession.view !== 'home' && <button className="resume-session" onClick={onResume}>Continue in {viewTitles[lastSession.view]} <span>→</span></button>}</div>
         <button className="button primary" onClick={()=>setNewProjectOpen(true)}><Plus size={16}/>New project</button>
       </section>
       <section className="story-feature">
-        <div className="story-cover"><ProjectCover token={token} project={project} onError={onError} /></div>
+        <label className="change-cover" title="Change project cover"><Camera size={16}/><span>Change cover</span><input aria-label="Change project cover" type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>{const f=e.target.files?.[0];if(f)void onUploadCover(project.id,f);e.target.value=''}}/></label><div className="story-cover"><ProjectCover token={token} project={project} onError={onError} /></div>
         <div className="story-details"><div className="story-meta"><span className="status-pill"><span /> {(project.status || 'in development').toUpperCase()}</span><span className="story-updated">{project.updated_at ? `Updated ${new Date(project.updated_at).toLocaleDateString()}` : 'Your current project'}</span></div><h3>{project.name}</h3><p>{project.description || ''}</p><div className="story-stats"><div><strong>{memory.ideas.length.toString().padStart(2, '0')}</strong><span>IDEAS</span></div><div><strong>{memory.ideas.filter((idea) => idea.category.toLowerCase() === 'character').length.toString().padStart(2, '0')}</strong><span>CHARACTERS</span></div><div><strong>{memory.ideas.filter((idea) => idea.category.toLowerCase() === 'scene').length.toString().padStart(2, '0')}</strong><span>SCENES</span></div><div><strong>{memory.recordings.length.toString().padStart(2, '0')}</strong><span>RECORDINGS</span></div><div><strong>{memory.documents.filter((doc) => doc.doc_type.toLowerCase().includes('screenplay')).length.toString().padStart(2, '0')}</strong><span>SCREENPLAYS</span></div></div><button className="button dark-ink" onClick={() => onNavigate('map')}>Explore ideas <span>→</span></button><button className="write-now" onClick={()=>onNavigate('writing')}><FileText size={15}/>Screenplay</button></div>
       </section>
+      {(draft||person||beat)&&<div className="desk">
+        {draft&&<button onClick={()=>{localStorage.setItem('pearl:doc'+project.id,draft.id);onNavigate('writing')}}><FileText size={19}/><span><small>Recent draft</small><strong>{draft.title}</strong></span>↗</button>}
+        {person&&<button onClick={()=>{localStorage.setItem('pearl:cast'+project.id,'profile');localStorage.setItem('pearl:person'+project.id,person.id);onNavigate('characters')}}><UsersRound size={19}/><span><small>Character dossier</small><strong>{person.title}</strong></span>↗</button>}
+        {beat&&<button onClick={()=>openIdea(beat.id)}><Clapperboard size={19}/><span><small>Recent scene</small><strong>{beat.title}</strong></span>↗</button>}
+      </div>}
       <section className="capture-panel">
         <div className="capture-heading"><div className="capture-icon"><AudioLines size={17} /></div><div><h2>Capture a thought</h2><p>Save to {project.name}</p></div><span className="capture-live"><span /> PRIVATE</span></div>
         <div className="capture-actions">
@@ -621,7 +682,7 @@ function Dashboard({ newProjectOpen, setNewProjectOpen, project, projects, memor
 
       <section className="bottom-grid">
         <div className="memory-section"><div className="section-title-row compact"><div><div className="eyebrow">JUST GATHERED</div><h2>Recent ideas</h2></div><button className="icon-text-button" onClick={() => onNavigate('map')}>View all <span>→</span></button></div>
-          {recentIdeas.length ? <div className="recent-list">{recentIdeas.map((idea) => <button className="recent-idea" key={idea.id} onClick={() => onNavigate('map')}><span className={`recent-symbol ${categoryColors[idea.category.toLowerCase()] ?? 'pearl'}`}>{idea.category === 'character' ? '◌' : idea.category === 'scene' ? '⌁' : '✳'}</span><span className="recent-copy"><strong>{idea.title}</strong><small>{idea.category} · {idea.origin === 'ai' ? 'AI suggestion' : idea.origin === 'transcript' ? 'From a voice note' : 'Your idea'}</small></span><span className="recent-arrow">↗</span></button>)}</div> : <div className="empty-ideas"><Lightbulb size={18} /><span>Your first idea is waiting to be captured.</span><button onClick={() => setShowIdeaForm(true)}>Add an idea</button></div>}
+          {recentIdeas.length ? <div className="recent-list">{recentIdeas.map((idea) => <button className="recent-idea" key={idea.id} onClick={() => openIdea(idea.id)}><span className={`recent-symbol ${categoryColors[idea.category.toLowerCase()] ?? 'pearl'}`}>{idea.category === 'character' ? '◌' : idea.category === 'scene' ? '⌁' : '✳'}</span><span className="recent-copy"><strong>{idea.title}</strong><small>{idea.category} · {idea.origin === 'ai' ? 'AI suggestion' : idea.origin === 'transcript' ? 'From a voice note' : 'Your idea'}</small></span><span className="recent-arrow">↗</span></button>)}</div> : <div className="empty-ideas"><Lightbulb size={18} /><span>Your first idea is waiting to be captured.</span><button onClick={() => setShowIdeaForm(true)}>Add an idea</button></div>}
         </div>
       </section>
       <section className="recent-inspiration-section"><div className="editorial-section-heading"><div><span className="eyebrow">VISUAL NOTES, JUST SAVED</span><h2>In the frame</h2></div><button className="text-button" onClick={() => onNavigate('inspiration')}>Open inspiration board <span>→</span></button></div>{recentVisuals.length ? <div className="recent-inspiration-grid">{recentVisuals.map((visual) => <RecentVisualTile key={visual.id} token={token} projectId={project.id} visual={visual} onError={onError} onClick={() => onNavigate('inspiration')} />)}</div> : <button className="inspiration-empty-link" onClick={() => onNavigate('inspiration')}><Images size={17} /><span>Save a still, location, palette, or visual reference to begin a project mood.</span><span>Open board →</span></button>}</section>
@@ -690,8 +751,8 @@ function GlobalSearchModal({ token, projects, onClose, onSelectProject, onNaviga
     {error && <div className="global-alert" role="alert">{error}</div>}
     {results && !busy && <div className="global-search-results">
       {results.projects.map((project) => <button key={`project-${project.id}`} onClick={() => chooseProject(project.id, 'home')}><Film size={14} /><span><strong>{project.name}</strong><small>Project{project.archived_at ? ' · Archived' : ''}</small></span></button>)}
-      {results.ideas.map((idea) => <button key={`idea-${idea.id}`} onClick={() => chooseProject(idea.project_id, 'map')}><Lightbulb size={14} /><span><strong>{idea.title}</strong><small>{idea.category} · {idea.project_name}</small></span></button>)}
-      {results.documents.map((doc) => <button key={`doc-${doc.id}`} onClick={() => chooseProject(doc.project_id, 'writing')}><FileText size={14} /><span><strong>{doc.title}</strong><small>{doc.doc_type} · {doc.project_name}</small></span></button>)}
+      {results.ideas.map((idea) => <button key={`idea-${idea.id}`} onClick={() => {localStorage.setItem('pearl:node'+idea.project_id,idea.id);localStorage.removeItem('pearl:camera'+idea.project_id+'universe');localStorage.setItem('pearl:perspective'+idea.project_id,'universe');chooseProject(idea.project_id, 'map')}}><Lightbulb size={14} /><span><strong>{idea.title}</strong><small>{idea.category} · {idea.project_name}</small></span></button>)}
+      {results.documents.map((doc) => <button key={`doc-${doc.id}`} onClick={() => {localStorage.setItem('pearl:doc'+doc.project_id,doc.id);chooseProject(doc.project_id, 'writing')}}><FileText size={14} /><span><strong>{doc.title}</strong><small>{doc.doc_type} · {doc.project_name}</small></span></button>)}
       {results.inbox.map((item) => <button key={`inbox-${item.id}`} onClick={() => { onNavigate('inbox'); onClose() }}><AudioLines size={14} /><span><strong>{item.title}</strong><small>{item.category} · Creative Inbox</small></span></button>)}
       {!results.projects.length && !results.ideas.length && !results.documents.length && !results.inbox.length && <div className="global-search-hint">No matches yet. Try another word.</div>}
     </div>}
@@ -699,18 +760,24 @@ function GlobalSearchModal({ token, projects, onClose, onSelectProject, onNaviga
   </div></Modal>
 }
 
-function SettingsModal({ settings, onSave, onClose }: {
+function SettingsModal({ settings, onSave, onClose,palette,arrangement }: {
+  palette:string
+  arrangement:string
   settings: Settings
-  onSave: (settings: Settings) => Promise<void>
+  onSave: (settings: Settings,color:string,order:string) => Promise<void>
   onClose: () => void
 }) {
   const [form, setForm] = useState(settings)
+  const [mood,chooseMood]=useState(palette)
+  const [layout,arrange]=useState(arrangement)
   const [busy, setBusy] = useState(false)
   return <Modal title="Personalise your studio" onClose={onClose}><form className="modal-form" onSubmit={(event) => {
     event.preventDefault()
     setBusy(true)
-    void onSave(form).finally(() => setBusy(false))
+    void onSave(form,mood,layout).finally(() => setBusy(false))
   }}>
+    <label>Studio palette<select className="mood" aria-label="Studio colour palette" title="Studio colour palette" value={mood} onChange={e=>chooseMood(e.target.value)}><option value="forest">Forest</option><option value="ocean">Atlantic</option><option value="wine">Merlot</option></select></label>
+    <label>Home layout<select value={layout} onChange={e=>arrange(e.target.value)}><option value="cinema">Cinematic</option><option value="capture">Capture first</option><option value="compact">Compact</option></select></label>
     <label>Your name<input value={form.display_name} onChange={(event) => setForm({ ...form, display_name: event.target.value })} maxLength={80} required /></label>
     <label>Greeting<input value={form.greeting} onChange={(event) => setForm({ ...form, greeting: event.target.value })} maxLength={120} required /></label>
     <label>Dashboard subtitle<textarea rows={2} value={form.subtitle} onChange={(event) => setForm({ ...form, subtitle: event.target.value })} maxLength={240} /></label>
@@ -1091,12 +1158,37 @@ function RecentRecordings({ recordings, projectId, token, onRefresh, onError, on
 function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token: string; onRefresh: () => Promise<void>; onError: (error: string) => void }) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
-  const [perspective, setPerspective] = useState<MapPerspective>('universe')
+  const [perspective, setPerspective] = usePlace<MapPerspective>('perspective'+memory.project.id,'universe')
   const [focusMode, setFocusMode] = useState(false)
   const [fullScreen, setFullScreen] = useState(false)
   const [nodes, setNodes] = useState<IdeaNode[]>([])
   const [edges, setEdges] = useState<Edge[]>([])
-  const [selected, setSelected] = useState<Idea | null>(null)
+  const [selected, setSelected] = useState<Idea | null>(()=>memory.ideas.find(i=>i.id===localStorage.getItem('pearl:node'+memory.project.id))||null)
+  useEffect(()=>{localStorage.setItem('pearl:node'+memory.project.id,selected?.id||'')},[selected,memory.project.id])
+  const cameraKey='pearl:camera'+memory.project.id+perspective
+  const camera=useMemo(()=>{try{return JSON.parse(localStorage.getItem(cameraKey)||'null')}catch{return null}},[cameraKey])
+  const [depth,step]=useState(1)
+  const [relation,limit]=useState('')
+  const [showLinks,show]=usePlace<string>('hints'+memory.project.id,'yes')
+  const smart=showLinks==='yes'
+  const toggle=(on:boolean)=>show(on?'yes':'no')
+  const [dimension,dimensionSet]=useState('')
+  const [beats,setBeats]=useState<import('./api').SceneCard[]>([])
+  useEffect(()=>{api.scenes(token,memory.project.id).then(setBeats).catch(e=>onError(String(e)))},[token,memory.project.id,onError])
+  const matches=useMemo(()=>{
+    if(!dimension)return null
+    const [field,needle]=dimension.split(/:(.*)/)
+    const matching=beats.filter(b=>(field==='tone'?b.emotional_tone:b.dramatic_purpose)===needle)
+    const seeds=new Set(matching.map(b=>b.id))
+    const result=new Set(seeds)
+    for(const c of memory.connections){
+      if(seeds.has(c.source_id))result.add(c.target_id)
+      if(seeds.has(c.target_id))result.add(c.source_id)
+    }
+    return result
+  },[dimension,beats,memory.connections])
+  const guesses=useMemo(()=>smart?suggest(memory):[],[memory,smart])
+  const links=useMemo(()=>[...memory.connections,...guesses].filter(c=>!relation||c.label.toLowerCase().includes(relation.toLowerCase())),[memory.connections,guesses,relation])
   const [selectedConnectionId, setSelectedConnectionId] = useState('')
   const [connectionLabel, setConnectionLabel] = useState('')
   const [history, setHistory] = useState<{ before: PositionSnapshot; after: PositionSnapshot }[]>([])
@@ -1128,22 +1220,22 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
     return true
   }), [memory.ideas, perspective])
   const focusIds = useMemo(() => {
-    if (!focusMode || !selected) return null
+    if (!focusMode || !selected) return relation?new Set(links.flatMap(c=>[c.source_id,c.target_id])):null
     const ids = new Set([selected.id])
-    memory.connections.forEach((edge) => {
-      if (edge.source_id === selected.id) ids.add(edge.target_id)
-      if (edge.target_id === selected.id) ids.add(edge.source_id)
-    })
+    for(let i=0;i<depth;i++){
+      const before=new Set(ids)
+      links.forEach(c=>{if(before.has(c.source_id))ids.add(c.target_id);if(before.has(c.target_id))ids.add(c.source_id)})
+    }
     return ids
-  }, [focusMode, memory.connections, selected])
+  }, [focusMode, links, selected,depth,relation])
   const filtered = useMemo(() => memory.ideas.filter((idea) => {
     if (!perspectiveIdeas.some((item) => item.id === idea.id)) return false
     const matchesCategory = filter === 'all' || idea.category.toLowerCase() === filter
     const matchesQuery = !query || `${idea.title} ${idea.description} ${idea.category}`.toLowerCase().includes(query.toLowerCase())
     const matchesFocus = !focusIds || focusIds.has(idea.id)
-    return matchesCategory && matchesQuery && matchesFocus
+    return matchesCategory && matchesQuery && matchesFocus && (!matches||matches.has(idea.id))
   }).sort((a, b) => perspective === 'timeline' ? a.created_at.localeCompare(b.created_at) : 0),
-  [memory.ideas, filter, query, perspective, perspectiveIdeas, focusIds])
+  [memory.ideas, filter, query, perspective, perspectiveIdeas, focusIds,matches])
   const categories = useMemo(() => Array.from(new Set(perspectiveIdeas.map((idea) => idea.category.toLowerCase()))).sort(), [perspectiveIdeas])
   const selectedConnection = memory.connections.find((edge) => edge.id === selectedConnectionId)
 
@@ -1165,9 +1257,9 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
       position: { x: 80 + (index % 4) * 250, y: 70 + Math.floor(index / 4) * 170 },
     })) : savedNodes
     setNodes(laidOutNodes)
-    setEdges(memory.connections.filter((edge) => validIds.has(edge.source_id) && validIds.has(edge.target_id))
-      .map((edge) => ({ id: edge.id, source: edge.source_id, target: edge.target_id, label: edge.label, type: 'default', animated: true, style: { stroke: '#c4b8aa', strokeWidth: 1.5 }, labelStyle: { fill: '#897e73', fontSize: 10 } })))
-    if (overlap) {
+    setEdges(links.filter((edge) => validIds.has(edge.source_id) && validIds.has(edge.target_id))
+      .map((edge) => ({ id: edge.id, source: edge.source_id, target: edge.target_id, label: edge.label, type: 'default', animated:false, style: {strokeDasharray:edge.id.startsWith('guess:')?'6 5':undefined,stroke:edge.id.startsWith('guess:')?'#b76537':'#779789', strokeWidth: 1.5 }, labelStyle: { fill: '#897e73', fontSize: 10 } })))
+    if (overlap && filtered.length===memory.ideas.length && !focusMode && !relation && !dimension) {
       const signature = `${memory.project.id}:${filtered.map((idea) => idea.id).sort().join(',')}`
       if (autoLayoutKeyRef.current !== signature) {
         autoLayoutKeyRef.current = signature
@@ -1176,7 +1268,7 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
         )).then(onRefresh).catch((problem) => onError(messageFrom(problem)))
       }
     }
-  }, [filtered, memory.connections, memory.project.id, nodeOpen, onError, onRefresh, perspective, token])
+  }, [filtered, links, memory.project.id, nodeOpen, onError, onRefresh, perspective, token])
 
   useEffect(() => {
     const onFullscreenChange = () => setFullScreen(document.fullscreenElement === mapRef.current)
@@ -1407,7 +1499,13 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
   return (
     <div className={`map-page ${fullScreen ? 'fullscreen' : ''}`} ref={mapRef}>
       <div className="page-heading map-heading"><div><div className="eyebrow">A LIVING MAP OF YOUR IMAGINATION</div><h1>Idea <em>landscape</em></h1><p>Move a thought. Draw a line between two things. See what starts to surface.</p></div><div className="map-heading-actions"><button className="button outline" onClick={() => setSearchOpen((open) => !open)}><Search size={15} /> Search map</button><button className="button primary" onClick={() => setShowAddIdea(true)}><Plus size={15} /> Add an idea</button></div></div>
-      <div className="map-perspectives" aria-label="Creative map perspectives">{mapPerspectives.map((item) => <button key={item.id} className={`perspective-chip ${perspective === item.id ? 'chosen' : ''}`} onClick={() => { setPerspective(item.id); setFilter('all'); setFocusMode(false) }}>{item.label}</button>)}</div>
+      <div className="link-controls">
+ <select value={dimension} aria-label="Scene filters" onChange={e=>dimensionSet(e.target.value)}><option value="">All tones and purposes</option>{['tone','purpose'].map(field=><optgroup key={field} label={field==='tone'?'Emotion':'Dramatic purpose'}>{Array.from(new Set(beats.map(b=>field==='tone'?b.emotional_tone:b.dramatic_purpose).filter(Boolean))).map(v=><option key={v} value={field+':'+v}>{v.slice(0,55)}</option>)}</optgroup>)}</select>
+ <input aria-label="Filter connections" placeholder="Filter by relationship…" value={relation} onChange={e=>limit(e.target.value)}/>
+ <button aria-label="Suggested links" aria-pressed={smart} onClick={()=>toggle(!smart)}>Suggested links {smart?'· '+guesses.length:''}</button>
+ {smart&&<small>Dashed lines show name matches. Select one to keep it.</small>}
+ {focusMode&&selected&&<><button disabled={depth===1} onClick={()=>step(depth-1)}>−</button>{depth} hops<button disabled={depth>=10} onClick={()=>step(depth+1)}>＋</button></>}
+ </div><div className="map-perspectives"  aria-label="Creative map perspectives">{mapPerspectives.map((item) => <button key={item.id} className={`perspective-chip ${perspective === item.id ? 'chosen' : ''}`} onClick={() => { setPerspective(item.id); setFilter('all'); setFocusMode(false) }}>{item.label}</button>)}</div>
       <div className="map-toolbar"><span className="map-count"><span className="save-dot" /> {filtered.length} {filtered.length === 1 ? 'thought' : 'thoughts'} in this landscape</span><div className="map-filters">{['all', ...categories].map((item) => <button key={item} className={`filter-chip ${filter === item ? 'chosen' : ''}`} onClick={() => setFilter(item)}>{item === 'all' ? 'Everything' : item}</button>)}</div>{searchOpen && <div className="map-search"><Search size={15} /><input autoFocus placeholder="Search your ideas…" value={query} onChange={(event) => setQuery(event.target.value)} /><button className="small-icon-button" onClick={() => { setSearchOpen(false); setQuery('') }} aria-label="Close search"><X size={15} /></button></div>}</div>
       <div className="map-tools">
         <button className="button subtle small" onClick={() => void autoArrange()} disabled={!filtered.length}><LayoutGrid size={13} /> Auto arrange</button>
@@ -1422,6 +1520,8 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
       <div className="map-workspace">
         <div className="flow-area">
           {filtered.length ? <ReactFlow<IdeaNode, Edge>
+            key={cameraKey} defaultViewport={camera||undefined}
+            onMoveEnd={(_,v)=>{if(!query&&!dimension&&!relation&&!focusMode&&filter==='all')localStorage.setItem(cameraKey,JSON.stringify(v))}}
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
@@ -1429,10 +1529,13 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
             onEdgesChange={(changes) => setEdges((current) => applyEdgeChanges(changes, current))}
             onConnect={(connection) => void connect(connection)}
             onNodeClick={(_, node) => { setSelected(node.data.idea); setSelectedConnectionId('') }}
-            onEdgeClick={(_, edge) => { setSelected(null); setSelectedConnectionId(edge.id); setConnectionLabel(String(edge.label ?? 'related')) }}
+            onEdgeClick={(_, edge) => { if(edge.id.startsWith('guess:')){
+ if(window.confirm('Save this suggested mention as a connection?')) void api.createConnection(token,memory.project.id,edge.source,edge.target,'mentions').then(()=>onRefresh()).catch(e=>onError(String(e)))
+ return
+ } setSelected(null); setSelectedConnectionId(edge.id); setConnectionLabel(String(edge.label ?? 'related')) }}
             onNodeDragStart={() => { dragStartRef.current = positionSnapshot(nodes) }}
             onNodeDragStop={(event, node) => void dragStop(event, node)}
-            fitView
+            fitView={!camera}
             fitViewOptions={{ padding: 0.3 }}
             minZoom={0.25}
             maxZoom={1.6}
@@ -1490,27 +1593,65 @@ const writingTypes = [
 ]
 
 function Screenwriting({ memory, token, onRefresh, onError }: { memory: Memory; token: string; onRefresh: () => Promise<void>; onError: (error: string) => void }) {
-  const [selectedId, setSelectedId] = useState(memory.documents[0]?.id ?? '')
+  const [selectedId, setSelectedId] = useState(()=>memory.documents.find(d=>d.id===localStorage.getItem('pearl:doc'+memory.project.id))?.id??memory.documents[0]?.id??'')
   const [docType, setDocType] = useState('logline')
   const [prompt, setPrompt] = useState('')
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [busy, setBusy] = useState(false)
   const [dirty, setDirty] = useState(false)
+  const [readThrough,read]=useState(false)
   const [showCreate, setShowCreate] = useState(false)
   const [fullScreen, setFullScreen] = useState(false)
+  useEffect(()=>{
+    function leave(e:KeyboardEvent){if(e.key==='Escape')setFullScreen(false)}
+    window.addEventListener('keydown',leave)
+    return()=>window.removeEventListener('keydown',leave)
+  },[])
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved')
   const [versions, setVersions] = useState<DocumentVersion[]>([])
   const [versionsOpen, setVersionsOpen] = useState(false)
   const editorRef = useRef<HTMLTextAreaElement>(null)
+  useEffect(()=>{
+    if(!dirty)return
+    function warn(e:BeforeUnloadEvent){e.preventDefault();e.returnValue=''}
+    function protect(e:MouseEvent){
+      if(!(e.target instanceof Element)||!e.target.closest('.sidebar button,.global-search-results button'))return
+      if(!window.confirm('This draft has unsaved changes. Leave without saving?')){e.preventDefault();e.stopPropagation()}
+    }
+    window.addEventListener('beforeunload',warn);document.addEventListener('click',protect,true)
+    return()=>{window.removeEventListener('beforeunload',warn);document.removeEventListener('click',protect,true)}
+  },[dirty])
+  const nextCaret=useRef<number|null>(null)
+  useLayoutEffect(()=>{
+    const at=nextCaret.current
+    if(at!==null){editorRef.current?.setSelectionRange(at,at);nextCaret.current=null}
+  },[content])
+  const lastLoaded=useRef('')
+  const edits=useRef(0)
+  const caretKey='pearl:caret'+selectedId
+  useEffect(()=>{
+    if(!selectedId||showCreate||readThrough)return
+    localStorage.setItem('pearl:doc'+memory.project.id,selectedId)
+    const frame=requestAnimationFrame(()=>{
+      const area=editorRef.current
+      if(!area||document.activeElement===area)return
+      const pos=Number(localStorage.getItem(caretKey))||0
+      area.setSelectionRange(pos,pos)
+      area.scrollTop=Number(localStorage.getItem(caretKey+'scroll'))||0
+    })
+    return()=>cancelAnimationFrame(frame)
+  },[selectedId,showCreate,memory.project.id,caretKey,readThrough])
 
   useEffect(() => {
-    if (!selectedId && memory.documents[0]) setSelectedId(memory.documents[0].id)
-  }, [memory.documents, selectedId])
+    if (!selectedId && !showCreate && memory.documents[0]) setSelectedId(memory.documents[0].id)
+  }, [memory.documents, selectedId,showCreate])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const doc = memory.documents.find((item) => item.id === selectedId)
     if (doc) {
+      if(lastLoaded.current===doc.id && dirty)return
+      lastLoaded.current=doc.id
       setTitle(doc.title)
       setContent(doc.content)
       setDocType(doc.doc_type)
@@ -1527,16 +1668,19 @@ function Screenwriting({ memory, token, onRefresh, onError }: { memory: Memory; 
       setVersions([])
       return
     }
+    let active=true
+    setVersions([])
     api.documentVersions(token, memory.project.id, selectedId)
-      .then(setVersions)
-      .catch((problem) => onError(messageFrom(problem)))
+      .then(result=>{if(active)setVersions(result)})
+      .catch((problem) => {if(active)onError(messageFrom(problem))})
+    return()=>{active=false}
   }, [memory.project.id, onError, selectedId, showCreate, token])
 
   useEffect(() => {
-    if (!dirty || !selectedId || showCreate || busy) return
+    if (!dirty || !selectedId || showCreate || busy || saveState==='error') return
     const timer = window.setTimeout(() => void save(), 1200)
     return () => window.clearTimeout(timer)
-  }, [busy, content, dirty, docType, selectedId, showCreate, title])
+  }, [busy, content, dirty, docType, selectedId, showCreate, title,saveState])
 
   async function generate(event: React.FormEvent) {
     event.preventDefault()
@@ -1580,11 +1724,13 @@ function Screenwriting({ memory, token, onRefresh, onError }: { memory: Memory; 
     setBusy(true)
     setSaveState('saving')
     try {
+      const revision=edits.current
       const updated = await api.updateDocument(token, memory.project.id, { ...existing, title, content, doc_type: docType })
-      setSelectedId(updated.id)
-      setDirty(false)
-      setSaveState('saved')
       await onRefresh()
+      if(updated.id!==existing.id)lastLoaded.current=updated.id
+      setSelectedId(updated.id)
+      if(revision===edits.current)setDirty(false)
+      setSaveState('saved')
       if (updated.id === existing.id) setVersions(await api.documentVersions(token, memory.project.id, updated.id))
     } catch (problem) { setSaveState('error'); onError(messageFrom(problem)) }
     finally { setBusy(false) }
@@ -1612,16 +1758,31 @@ function Screenwriting({ memory, token, onRefresh, onError }: { memory: Memory; 
   }
 
   const words = content.trim() ? content.trim().split(/\s+/).length : 0
-  const scenes = content.split(/\r?\n/).filter((line) => /^(INT\.|EXT\.|INT\/EXT\.|I\/E\.)/i.test(line.trim()))
+  const scenes = Array.from(content.matchAll(/^[ \t]*(?:INT\.|EXT\.|INT\/EXT\.|I\/E\.).*$/gim))
   const selectedDoc = memory.documents.find((doc) => doc.id === selectedId)
   const isCreateMode = showCreate || (!selectedId && memory.documents.length === 0)
   return <div className={`writing-page ${fullScreen ? 'distraction-free' : ''}`}>
-    {!fullScreen && <div className="page-heading writing-heading"><div><div className="eyebrow">FROM FIRST THOUGHT TO FIRST DRAFT</div><h1>Writing <em>room.</em></h1><p>Shape what you’re discovering into the language of a screenplay.</p></div><button className="button primary" onClick={() => { setSelectedId(''); setTitle(''); setContent(''); setShowCreate(true) }}><Plus size={15} /> New piece</button></div>}
-    <div className="writing-layout"><aside className="writing-sidebar"><div className="writing-sidebar-head"><span className="eyebrow">YOUR PAGES</span><span className="doc-count">{memory.documents.length.toString().padStart(2, '0')}</span></div>{memory.documents.length ? memory.documents.map((doc) => <button key={doc.id} className={`writing-doc-item ${selectedId === doc.id ? 'selected' : ''}`} onClick={() => { setSelectedId(doc.id); setShowCreate(false) }}><FileText size={15} /><span><strong>{doc.title}</strong><small>{doc.doc_type} · {doc.origin === 'ai' ? 'AI draft' : 'your revision'}</small></span></button>) : <div className="writing-empty-list">Your drafts will gather here.</div>}
-      {!isCreateMode && selectedDoc && <><button className="writing-subsection-toggle" onClick={() => setVersionsOpen((open) => !open)}>VERSION HISTORY <span>{versions.length}</span></button>{versionsOpen && (versions.length ? versions.map((version) => <button className="version-item" key={version.id} onClick={() => void restoreVersion(version)}><span>{version.title}</span><small>{new Date(version.created_at).toLocaleString()} · Restore as new version</small></button>) : <p className="writing-empty-list">Earlier saved versions will appear here.</p>)}
-      <div className="writing-subsection-toggle">SCENE NAVIGATION <span>{scenes.length}</span></div>{scenes.length ? scenes.map((scene, index) => <button className="scene-nav-item" key={`${index}-${scene}`} onClick={() => { const start = content.indexOf(scene); const editor = editorRef.current; if (!editor) return; editor.focus(); editor.setSelectionRange(start, start + scene.length); editor.scrollTop = content.slice(0, start).split('\n').length * 20 }}>{scene}</button>) : <p className="writing-empty-list">Add INT. or EXT. scene headings to navigate by scene.</p>}</>}
+    {!fullScreen && <div className="page-heading writing-heading"><div><div className="eyebrow">FROM FIRST THOUGHT TO FIRST DRAFT</div><h1>Writing <em>room.</em></h1><p>Shape what you’re discovering into the language of a screenplay.</p></div><button className="button primary" disabled={busy||dirty} onClick={() => { setSelectedId(''); setTitle(''); setContent(''); setShowCreate(true) }}><Plus size={15} /> New piece</button></div>}
+    <div className="writing-layout"><aside className="writing-sidebar"><div className="writing-sidebar-head"><span className="eyebrow">YOUR PAGES</span><span className="doc-count">{memory.documents.length.toString().padStart(2, '0')}</span></div>{memory.documents.length ? memory.documents.map((doc) => <button key={doc.id} className={`writing-doc-item ${selectedId === doc.id ? 'selected' : ''}`} disabled={busy||dirty} onClick={() => { setSelectedId(doc.id); setShowCreate(false) }}><FileText size={15} /><span><strong>{doc.title}</strong><small>{doc.doc_type} · {doc.origin === 'ai' ? 'AI draft' : 'your revision'}</small></span></button>) : <div className="writing-empty-list">Your drafts will gather here.</div>}
+      {!isCreateMode && selectedDoc && <><button className="writing-subsection-toggle" onClick={() => setVersionsOpen((open) => !open)}>VERSION HISTORY <span>{versions.length}</span></button>{versionsOpen && (versions.length ? versions.map((version) => <button className="version-item" disabled={busy||dirty} key={version.id} onClick={() => void restoreVersion(version)}><span>{version.title}</span><small>{new Date(version.created_at).toLocaleString()} · Restore as new version</small></button>) : <p className="writing-empty-list">Earlier saved versions will appear here.</p>)}
+      <div className="writing-subsection-toggle">SCENE NAVIGATION <span>{scenes.length}</span></div>{scenes.length ? scenes.map((scene, index) => <button className="scene-nav-item" key={`${index}-${scene}`} onClick={() => { const start = scene.index??0; const editor = editorRef.current; if (!editor) {read(false); localStorage.setItem(caretKey,String(start));localStorage.setItem(caretKey+'scroll',String(content.slice(0,start).split('\n').length*28));return} editor.focus(); editor.setSelectionRange(start, start + scene[0].length); editor.scrollTop = content.slice(0, start).split('\n').length * 28 }}>{scene[0]}</button>) : <p className="writing-empty-list">Add INT. or EXT. scene headings to navigate by scene.</p>}</>}
       <div className="fountain-note"><div><Clapperboard size={16} /> Fountain</div><p>Screenplay drafts can be downloaded in Fountain, a plain-text screenplay format.</p></div></aside>
-      <section className="editor-panel">{isCreateMode ? <form className="generation-form" onSubmit={(event) => void generate(event)}><div className="editor-topline"><span className="editor-document-type"><WandSparkles size={14} /> CREATE WITH PEARL</span><span className="editor-private"><LockKeyhole size={13} /> PRIVATE DRAFT</span></div><h2>Start with a <em>form.</em></h2><p className="generate-intro">AI writing is only requested when you choose Generate. Blank drafts are local project work and use no API credits.</p><label>What would you like to write?<select value={docType} onChange={(event) => setDocType(event.target.value)}>{writingTypes.map((type) => <option value={type.value} key={type.value}>{type.label}</option>)}</select></label>{docType === 'feature screenplay' && <p className="outline-requirement">A feature begins with an outline. Save a user-approved outline first; generation then stays limited to the requested scene.</p>}<label>Working title<input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="A name for this piece" /></label><label>What should PEARL focus on? <span className="optional">(optional)</span><textarea rows={4} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Only used if you explicitly generate with PEARL." /></label><div className="generation-footer"><button className="button outline" type="button" onClick={() => void createBlank()} disabled={busy}><FileText size={14} /> Start blank</button><span><Sparkles size={14} /> Original ideas remain unchanged.</span><button className="button primary" type="submit" disabled={busy}>{busy ? <LoaderCircle size={15} className="spin" /> : <WandSparkles size={15} />}{busy ? 'Writing…' : 'Generate with PEARL'}</button></div></form> : <><div className="editor-topline"><span className="editor-document-type"><FileText size={14} /> {docType.toUpperCase()}</span><div className="editor-tools"><span className={`origin-chip ${selectedDoc?.origin ?? 'user'}`}>{selectedDoc?.origin === 'ai' ? <Sparkles size={12} /> : <Check size={12} />}{selectedDoc?.origin === 'ai' ? 'AI original · edits create your revision' : saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : dirty ? 'Saving automatically…' : 'Saved automatically'}</span><button className="button outline small" onClick={() => exportText('fountain')} disabled={!content.trim()}><ArrowDownToLine size={13} /> .fountain</button><button className="button outline small" onClick={() => exportText('txt')} disabled={!content.trim()}>.txt</button><button className="button subtle small" onClick={() => setFullScreen((value) => !value)}>{fullScreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}{fullScreen ? 'Exit focus' : 'Focus'}</button></div></div><input className="document-title" value={title} onChange={(event) => { setTitle(event.target.value); setDirty(true) }} aria-label="Document title" /><div className="editor-meta"><span>Fountain screenplay format</span><span>{words} words · about {Math.ceil(words / 55)} min screen time</span></div><textarea ref={editorRef} className="fountain-editor" value={content} onChange={(event) => { setContent(event.target.value); setDirty(true); setSaveState('saved') }} spellCheck placeholder="FADE IN:\n\nBegin writing your story…" aria-label="Screenplay text" /><div className="editor-footer"><div className="editor-hint"><span className={`save-dot ${saveState === 'error' ? 'save-error' : ''}`} />{saveState === 'saving' ? 'Saving changes…' : dirty ? 'Changes will save automatically' : 'Saved in this project'} <span>·</span> {content.length} characters</div><div className="editor-footer-actions"><button className="button subtle small" onClick={() => { setSelectedId(''); setTitle(''); setContent(''); setShowCreate(true) }}><WandSparkles size={14} /> New version or ending</button><button className="button primary small" onClick={() => void save()} disabled={!dirty || busy}>{busy ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />} Save now</button></div></div></>}</section>
+      <section className="editor-panel">{isCreateMode ? <form className="generation-form" onSubmit={(event) => void generate(event)}><div className="editor-topline"><span className="editor-document-type"><WandSparkles size={14} /> CREATE WITH PEARL</span><span className="editor-private"><LockKeyhole size={13} /> PRIVATE DRAFT</span></div><h2>Start with a <em>form.</em></h2><p className="generate-intro">AI writing is only requested when you choose Generate. Blank drafts are local project work and use no API credits.</p><label>What would you like to write?<select value={docType} onChange={(event) => setDocType(event.target.value)}>{writingTypes.map((type) => <option value={type.value} key={type.value}>{type.label}</option>)}</select></label>{docType === 'feature screenplay' && <p className="outline-requirement">A feature begins with an outline. Save a user-approved outline first; generation then stays limited to the requested scene.</p>}<label>Working title<input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="A name for this piece" /></label><label>What should PEARL focus on? <span className="optional">(optional)</span><textarea rows={4} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Only used if you explicitly generate with PEARL." /></label><div className="generation-footer"><button className="button outline" type="button" onClick={() => void createBlank()} disabled={busy}><FileText size={14} /> Start blank</button><span><Sparkles size={14} /> Original ideas remain unchanged.</span><button className="button primary" type="submit" disabled={busy}>{busy ? <LoaderCircle size={15} className="spin" /> : <WandSparkles size={15} />}{busy ? 'Writing…' : 'Generate with PEARL'}</button></div></form> : <><div className="editor-topline"><span className="editor-document-type"><FileText size={14} /> {docType.toUpperCase()}</span><div className="editor-tools"><span className={`origin-chip ${selectedDoc?.origin ?? 'user'}`}>{selectedDoc?.origin === 'ai' ? <Sparkles size={12} /> : <Check size={12} />}{selectedDoc?.origin === 'ai' ? 'AI original · edits create your revision' : saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : dirty ? 'Saving automatically…' : 'Saved automatically'}</span><button className="button outline small" onClick={() => exportText('fountain')} disabled={!content.trim()}><ArrowDownToLine size={13} /> .fountain</button><button className="button outline small" onClick={() => exportText('txt')} disabled={!content.trim()}>.txt</button><button className="button subtle small" onClick={() => setFullScreen((value) => !value)}>{fullScreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}{fullScreen ? 'Exit focus' : 'Focus'}</button></div></div><input className="document-title" maxLength={200} value={title} onChange={(event) => { edits.current++; setSaveState("saved"); setTitle(event.target.value); setDirty(true) }} aria-label="Document title" /><div className="editor-meta"><button className="text-button" onClick={()=>read(!readThrough)}>{readThrough?'Back to editor':'Formatted preview'}</button><span>{words} words · about {Math.ceil(words / 55)} min screen time</span></div><WriterShelf memory={memory} id={selectedId} token={token} versions={versions} content={content}/>
+ {readThrough?<article className="paper-script">{content.split('\n').map((line,i,lines)=>{
+ const heading=/^(INT\.|EXT\.|INT\/EXT\.|I\/E\.)/i.test(line.trim())
+ const speaker=!heading&&line.trim()&&line===line.toUpperCase()&&/\p{Lu}/u.test(line)&&!lines[i-1]?.trim()&&lines[i+1]?.trim()
+ return <div key={i} className={heading?'slug':speaker?'cue':line.trim().startsWith('(')?'direction':''}>{line||'\u00a0'}</div>
+ })}</article>:<textarea ref={editorRef} className="fountain-editor"  value={content}
+ onScroll={e=>localStorage.setItem(caretKey+'scroll',String(e.currentTarget.scrollTop))}
+ onSelect={e=>localStorage.setItem(caretKey,String(e.currentTarget.selectionStart))}
+ onKeyDown={e=>{
+ if(e.key!=='Enter'||e.shiftKey||e.nativeEvent.isComposing||!docType.toLowerCase().includes('screenplay'))return
+ const el=e.currentTarget,at=el.selectionStart,line=content.slice(0,at).split('\n').pop()||''
+ if(el.selectionEnd===at&&/^(INT\.|EXT\.|INT\.\/EXT\.|I\/E\.)\s/i.test(line)){
+ e.preventDefault();edits.current++;setContent(content.slice(0,at-line.length)+line.toUpperCase()+'\n\n'+content.slice(at));setDirty(true)
+ nextCaret.current=at+2
+ }
+ }} onChange={(event) => { edits.current++; setContent(event.target.value); setDirty(true); setSaveState('saved') }} spellCheck placeholder="FADE IN:\n\nBegin writing your story…" aria-label="Screenplay text" />}<div className="editor-footer"><div className="editor-hint"><span className={`save-dot ${saveState === 'error' ? 'save-error' : ''}`} />{saveState === 'saving' ? 'Saving changes…' : dirty ? 'Changes will save automatically' : 'Saved in this project'} <span>·</span> {content.length} characters</div><div className="editor-footer-actions"><button className="button subtle small" disabled={busy||dirty} onClick={() => { setSelectedId(''); setTitle(''); setContent(''); setShowCreate(true) }}><WandSparkles size={14} /> New version or ending</button><button className="button primary small" onClick={() => void save()} disabled={!dirty || busy}>{busy ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />} Save now</button></div></div></>}</section>
     </div>
     {isCreateMode && !showCreate && <button className="button primary first-draft" onClick={() => setShowCreate(true)}><Plus size={15} /> Start your first draft</button>}
   </div>
