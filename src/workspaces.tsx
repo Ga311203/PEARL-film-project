@@ -1,13 +1,14 @@
 import {Materials,Palette,Arc,usePlace} from './StudioTools'
 import {
   Activity, ArrowLeft, ArrowUpRight, Check, ChevronDown, Columns3, ExternalLink,
-  FileImage, Focus, Images, LayoutGrid, LoaderCircle, Maximize2, Mic, Plus, Search, Sparkles,
+  FileImage, Focus, Images, LayoutGrid, LoaderCircle, Maximize2, Mic, Plus, Search,
   Trash2, UsersRound, X,
 } from 'lucide-react'
-import {
-  Background, BackgroundVariant, Controls, Handle, MiniMap, Position, ReactFlow,
-  type Connection, type Edge, type Node, type NodeProps,
-} from '@xyflow/react'
+import {Cast} from './Cast'
+import {Board,Tracks} from './Story'
+import {ask,drag,flash,piece,useStudio} from './Workspace'
+import {Canvas} from './Canvas'
+import {Cutout} from './Visual'
 import { useEffect, useRef, useState } from 'react'
 import {
   ApiError, api, type CharacterProfile, type DocumentRecord, type Memory, type SceneCard,
@@ -19,13 +20,6 @@ type CharacterField = keyof Pick<CharacterProfile,
   'desires_fears' | 'internal_conflict' | 'external_conflict' | 'secrets' |
   'emotional_development' | 'character_arc' | 'dialogue_notes' | 'costume_notes' | 'casting_notes' | 'development_status'>
 type CharacterDraft = Record<CharacterField, string>
-type CharacterNodeData = {
-  character: CharacterProfile
-  token: string
-  onOpen: (character: CharacterProfile) => void
-  onError: (message: string) => void
-}
-type CharacterNode = Node<CharacterNodeData, 'character'>
 type SceneDraft = Pick<SceneCard,
   'title' | 'description' | 'act' | 'sequence' | 'location' | 'emotional_tone' |
   'conflict' | 'dramatic_purpose' | 'estimated_minutes' | 'development_status' | 'screenplay_document_id'>
@@ -98,31 +92,6 @@ function PortraitImage({ token, projectId, referenceId, alt }: {
   return url ? <img src={url} alt={alt} loading="lazy" /> : null
 }
 
-function CharacterMapNode({ data, selected }: NodeProps<CharacterNode>) {
-  const [url, setUrl] = useState('')
-  useEffect(() => {
-    let active = true
-    let currentUrl = ''
-    if (!data.character.portrait_reference_id) { setUrl(''); return }
-    api.visualReferenceImage(data.token, data.character.project_id, data.character.portrait_reference_id).then((value) => {
-      currentUrl = value
-      if (active) setUrl(value)
-      else URL.revokeObjectURL(value)
-    }).catch((problem) => {
-      if (active && (!(problem instanceof ApiError) || problem.status !== 404)) data.onError(messageFrom(problem))
-    })
-    return () => { active = false; if (currentUrl) URL.revokeObjectURL(currentUrl) }
-  }, [data.character.id, data.character.portrait_reference_id, data.token])
-  return <button className={`character-map-node ${selected ? 'selected' : ''}`} onClick={() => data.onOpen(data.character)}>
-    <Handle type="target" position={Position.Left} />
-    <span className="character-map-portrait">{url ? <img src={url} alt="" /> : data.character.title.slice(0, 1).toUpperCase()}</span>
-    <strong>{data.character.title}</strong><small>{data.character.narrative_role || 'Character'}</small>
-    <Handle type="source" position={Position.Right} />
-  </button>
-}
-
-const characterNodeTypes = { character: CharacterMapNode }
-
 export function CharacterUniverse({ memory, token, onError, onNotice }: {
   memory: Memory
   token: string
@@ -131,7 +100,7 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
 }) {
   const [characters, setCharacters] = useState<CharacterProfile[]>([])
   const [visuals, setVisuals] = useState<VisualReference[]>([])
-  const [tab, setTab] = usePlace<'gallery' | 'map' | 'profile'>('cast'+memory.project.id,'gallery')
+  const [tab, setTab] = usePlace<'gallery' | 'map' | 'profile'>('cast'+memory.project.id,'map')
   const [selectedId, setSelectedId] = usePlace<string>('person'+memory.project.id,'')
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
@@ -147,7 +116,7 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
   const [relationTo, setRelationTo] = useState('')
   const [relationLabel, setRelationLabel] = useState('friendship')
   const [activeEdge, setActiveEdge] = useState<{ id: string; label: string } | null>(null)
-  const mapRef = useRef<HTMLDivElement>(null)
+  const studio=useStudio()
 
   async function refresh() {
     try {
@@ -178,26 +147,6 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
   const filtered = characters.filter((character) =>
     `${character.title} ${character.narrative_role} ${character.description} ${character.personality}`
       .toLowerCase().includes(query.toLowerCase()))
-  const mapNodes: CharacterNode[] = filtered.map((character) => ({
-    id: character.id,
-    type: 'character',
-    position: { x: character.x, y: character.y },
-    data: { character, token, onOpen: (item) => { setSelectedId(item.id); setTab('profile') }, onError },
-  }))
-  const mapEdges: Edge[] = filtered.flatMap((character) => character.relationships
-    .filter((relationship) => filtered.some((item) => item.id === relationship.id) && character.id < relationship.id)
-    .map((relationship) => ({
-      id: relationship.connection_id,
-      source: character.id,
-      target: relationship.id,
-      label: relationship.relationship,
-      type: 'smoothstep',
-      animated: false,
-      style: { stroke: '#b8aa91', strokeWidth: 1.5 },
-      labelStyle: { fill: '#70695d', fontSize: 10 },
-      labelBgStyle: { fill: '#f8f6f0', fillOpacity: .94 },
-    })))
-
   async function addCharacter(event: React.FormEvent) {
     event.preventDefault()
     if (!newName.trim()) return
@@ -210,7 +159,8 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
       await api.saveCharacterProfile(token, memory.project.id, idea.id, {})
       await refresh()
       setSelectedId(idea.id)
-      setTab('profile')
+      if(tab!=='map')setTab('profile')
+      await studio.refresh()
       setNewName('')
       setNewDescription('')
       setCreateOpen(false)
@@ -245,31 +195,11 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
     setBusy(true)
     try {
       await api.createConnection(token, memory.project.id, relationFrom, relationTo, relationLabel.trim() || 'related')
-      await refresh()
+      await Promise.all([refresh(),studio.refresh()])
       setRelationOpen(false)
       onNotice('Character relationship saved to the shared creative universe.')
     } catch (problem) { onError(messageFrom(problem)) }
     finally { setBusy(false) }
-  }
-
-  async function autoArrange() {
-    const arranged = filtered.map((character, index) => ({
-      id: character.id,
-      x: 90 + (index % 4) * 260,
-      y: 80 + Math.floor(index / 4) * 205,
-    }))
-    try {
-      await Promise.all(arranged.map((point) => api.patchIdea(token, memory.project.id, point.id, { x: point.x, y: point.y })))
-      await refresh()
-    } catch (problem) { onError(messageFrom(problem)) }
-  }
-
-  async function createMapConnection(connection: Connection) {
-    if (!connection.source || !connection.target) return
-    try {
-      await api.createConnection(token, memory.project.id, connection.source, connection.target, 'connected to')
-      await refresh()
-    } catch (problem) { onError(messageFrom(problem)) }
   }
 
   async function saveEdgeLabel(event: React.FormEvent) {
@@ -278,7 +208,7 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
     try {
       await api.updateConnection(token, memory.project.id, activeEdge.id, activeEdge.label.trim())
       setActiveEdge(null)
-      await refresh()
+      await Promise.all([refresh(),studio.refresh()])
     } catch (problem) { onError(messageFrom(problem)) }
   }
 
@@ -287,14 +217,7 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
     try {
       await api.deleteConnection(token, memory.project.id, activeEdge.id)
       setActiveEdge(null)
-      await refresh()
-    } catch (problem) { onError(messageFrom(problem)) }
-  }
-
-  async function toggleFullscreen() {
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen()
-      else await mapRef.current?.requestFullscreen()
+      await Promise.all([refresh(),studio.refresh()])
     } catch (problem) { onError(messageFrom(problem)) }
   }
 
@@ -308,7 +231,7 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
 
   return <div className="filmmaker-page character-page">
     <header className="workspace-heading">
-      <div><span className="eyebrow">A CAST OF INNER WORLDS</span><h1>Character <em>universe.</em></h1><p>Build a living dossier for every character, connected to the thoughts and scenes that already belong to this project.</p></div>
+      <div><span className="eyebrow">A CAST OF INNER WORLDS</span><h1>Character <em>universe.</em></h1><p>Move portraits, draw connections and follow each relationship through the film.</p></div>
       <button className="button primary" onClick={() => setCreateOpen(true)}><Plus size={15} /> New character</button>
     </header>
     <div className="workspace-toolbar character-toolbar">
@@ -330,36 +253,10 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
       </button>)}
       {!filtered.length && <BlankSlate icon={<UsersRound size={22} />} title={query ? 'No matching characters' : 'An ensemble takes shape'} copy={query ? 'Try another name, role, or characteristic.' : 'Create a character dossier to connect a person to the story, scenes, and visual references.'} action={!query ? <button className="button outline small" onClick={() => setCreateOpen(true)}><Plus size={13} /> Create a character</button> : undefined} />}
     </section>}
-    {tab === 'map' && <section className="character-map-layout">
-      <div className="character-map-panel" ref={mapRef}>
-        <div className="canvas-toolbar"><span>{filtered.length} characters · Drag between nodes to connect</span><button className="button subtle small" onClick={() => void autoArrange()}><Sparkles size={13} /> Arrange</button><button className="button subtle small" onClick={() => void toggleFullscreen()}><Maximize2 size={13} /> Full screen</button><button className="button subtle small" onClick={() => setRelationOpen(true)}><Plus size={13} /> Relationship</button></div>
-        {filtered.length ? <ReactFlow<CharacterNode, Edge>
-          nodes={mapNodes} edges={mapEdges} nodeTypes={characterNodeTypes}
-          onNodesChange={(changes) => {
-            const positions = changes.flatMap((change) =>
-              change.type === 'position' && change.position
-                ? [{ id: change.id, position: change.position }]
-                : [])
-            if (positions.length) {
-              const updates = new Map(positions.map((change) => [change.id, change.position]))
-              setCharacters((current) => current.map((character) => updates.has(character.id)
-                ? { ...character, x: updates.get(character.id)?.x ?? character.x, y: updates.get(character.id)?.y ?? character.y }
-                : character))
-            }
-          }}
-          onNodeDragStop={(_, node) => {
-            void api.patchIdea(token, memory.project.id, node.id, node.position)
-              .then(() => refresh()).catch((problem) => onError(messageFrom(problem)))
-          }}
-          onConnect={(connection) => void createMapConnection(connection)}
-          onNodeClick={(_, node) => { setSelectedId(node.id); setTab('profile') }}
-          onEdgeClick={(_, edge) => setActiveEdge({ id: edge.id, label: String(edge.label ?? 'related') })}
-          fitView minZoom={0.25} maxZoom={1.5} proOptions={{ hideAttribution: true }}
-        ><Background variant={BackgroundVariant.Dots} gap={24} size={1} color="#dcd5c9" /><MiniMap pannable zoomable nodeColor={() => '#dcd4c2'} /><Controls /></ReactFlow>
-          : <BlankSlate icon={<UsersRound size={22} />} title="No characters in the map yet" copy="Create character ideas in the universe to begin connecting their relationships." />}
-      </div>
-      <aside className="character-map-notes"><span className="eyebrow">RELATIONSHIPS</span><h2>Every bond changes the story.</h2><p>Drag between character nodes, label family ties, friendship, rivalry, secrets, or anything else that shapes the ensemble.</p><div className="relationship-list">{filtered.flatMap((character) => character.relationships.filter((edge) => character.id < edge.id).map((edge) => <div key={edge.connection_id}><span>{character.title}</span><i>{edge.relationship}</i><span>{edge.title}</span></div>))}</div><p className="canvas-note">Character-to-character links are stored as the same labelled edges used by the Creative Universe.</p></aside>
-    </section>}
+    {tab==='map'&&<Cast memory={memory} people={filtered} refresh={refresh} photos={visuals} create={()=>setCreateOpen(true)}
+      profile={id=>{setSelectedId(id);setTab('profile')}}
+      connect={(a,b)=>{setRelationFrom(a);setRelationTo(b);setRelationOpen(true)}}
+      edge={(id,label)=>setActiveEdge({id,label})}/>}
     {tab === 'profile' && (selected && draft ? <section className="character-dossier">
       <header className="dossier-cover">
         <div className="dossier-portrait"><PortraitImage token={token} projectId={memory.project.id} referenceId={portraitId || null} alt={`Portrait reference for ${title}`} />{!portraitId && <span>{title.slice(0, 1).toUpperCase()}</span>}</div>
@@ -442,10 +339,9 @@ export function StoryCorkboard({ memory, token, onError, onNotice,refreshProject
 }) {
   const [scenes, setScenes] = useState<SceneCard[]>([])
   const [settings, setSettings] = useState<StorySettings | null>(null)
-  const [tab, setTab] = usePlace<'board' | 'timeline' | 'outline' | 'acts'>('board'+memory.project.id,'board')
+  const [tab, setTab] = usePlace<'board' | 'timeline' | 'outline' | 'acts' | 'emotions'>('board'+memory.project.id,'board')
   const [editing, setEditing] = useState<SceneCard | null | undefined>(undefined)
-  const [dragged, setDragged] = useState('')
-  const boardRef = useRef<HTMLDivElement>(null)
+  const studio=useStudio()
 
   async function refresh() {
     try {
@@ -457,8 +353,9 @@ export function StoryCorkboard({ memory, token, onError, onNotice,refreshProject
     } catch (problem) { onError(messageFrom(problem)) }
   }
   useEffect(() => { void refresh() }, [memory.project.id, token])
+  useEffect(()=>{const id=sessionStorage.getItem('pearl-edit-scene');if(id&&scenes.length){setEditing(scenes.find(s=>s.id===id));sessionStorage.removeItem('pearl-edit-scene')}},[scenes])
   const orderedScenes = [...scenes].sort((a, b) => a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at))
-  const [extra,addLane]=useState<string[]>([])
+  const extra=studio.pieces.filter(p=>p.kind==='lane').map(p=>p.title||'')
   const [cast,filterCast]=useState('')
   const [previous,undo]=useState<SceneCard>()
   const [stills,pictures]=useState<VisualReference[]>([])
@@ -472,7 +369,10 @@ export function StoryCorkboard({ memory, token, onError, onNotice,refreshProject
   }
   const baseActs = structures.find((structure) => structure.value === settings?.structure)?.acts ?? ['Act I', 'Act II', 'Act III']
   const orderedActs=Array.from(new Set([...baseActs,...orderedScenes.map(s=>s.act),...extra]))
-  const canvasHeight = Math.max(570, ...scenes.map((scene) => scene.y + 250))
+  async function reload(){
+    await refresh()
+    pictures(await api.visualReferences(token,memory.project.id))
+  }
 
   async function saveScene(draft: SceneDraft, characterIds: string[]) {
     try {
@@ -510,35 +410,19 @@ export function StoryCorkboard({ memory, token, onError, onNotice,refreshProject
       await Promise.all(scene.characters.map((character) =>
         api.createConnection(token, memory.project.id, created.id, character.id, character.relationship)))
       await refresh()
+      await refreshProject()
       onNotice('A separate scene-card variation was created.')
     } catch (problem) { onError(messageFrom(problem)) }
   }
 
   async function deleteScene(scene: SceneCard) {
-    if (!window.confirm(`Permanently remove the scene card “${scene.title}”? The linked screenplay text will not be changed.`)) return
+    if (!window.confirm(`Move to Recently removed the scene card “${scene.title}”? The linked screenplay text will not be changed.`)) return
     try {
       await api.deleteIdea(token, memory.project.id, scene.id)
+      await refreshProject()
       await refresh()
       onNotice('Scene card removed. Screenplay text remains unchanged.')
     } catch (problem) { onError(messageFrom(problem)) }
-  }
-
-  async function dropOnBoard(event: React.DragEvent<HTMLDivElement>) {
-    event.preventDefault()
-    const sceneId = event.dataTransfer.getData('text/pearl-scene') || dragged
-    if (!sceneId || !boardRef.current) return
-    const scene = scenes.find((item) => item.id === sceneId)
-    if (!scene) return
-    const rect = boardRef.current.getBoundingClientRect()
-    try {
-      await api.updateScene(token, memory.project.id, scene.id, {
-        x: Math.max(0, Math.round(event.clientX - rect.left - 100)),
-        y: Math.max(0, Math.round(event.clientY - rect.top - 42)),
-        sort_order: Math.max(0, orderedScenes.findIndex((item) => item.id === scene.id)),
-      })
-      await refresh()
-    } catch (problem) { onError(messageFrom(problem)) }
-    setDragged('')
   }
 
   async function saveStructure(structure: string) {
@@ -550,44 +434,20 @@ export function StoryCorkboard({ memory, token, onError, onNotice,refreshProject
     } catch (problem) { onError(messageFrom(problem)) }
   }
 
-  async function toggleFullscreen() {
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen()
-      else await boardRef.current?.requestFullscreen()
-    } catch (problem) { onError(messageFrom(problem)) }
-  }
-
-  function SceneCardView({ scene, index, movable = false }: { scene: SceneCard; index: number; movable?: boolean }) {
-    const still=stills.find(r=>r.has_image&&r.linked_ideas.some(i=>i.id===scene.id))
-    return <article className={`scene-card scene-card-${index % 4} ${movable ? 'draggable' : ''}`}
-      draggable={movable}
-      style={movable ? { left: scene.x, top: scene.y } : undefined}
-      onDragStart={(event) => { setDragged(scene.id); event.dataTransfer.setData('text/pearl-scene', scene.id); event.dataTransfer.effectAllowed = 'move' }}
-      onDragEnd={() => setDragged('')}
-      >
-      <div className="scene-card-image">{still&&<PortraitImage token={token} projectId={memory.project.id} referenceId={still.id} alt={still.title}/>}<span className="scene-number">{String(index + 1).padStart(2, '0')}</span><span className={`scene-status status-${scene.development_status}`}>{scene.development_status}</span><span className="scene-image-glow" /></div>
-      <div className="scene-card-copy"><div className="scene-card-kicker">{scene.act}{scene.sequence ? ` · ${scene.sequence}` : ''}</div><h3>{scene.title}</h3><p>{scene.description || 'Add a summary to capture the shape of the scene.'}</p><div className="scene-card-meta">{scene.location && <span>{scene.location}</span>}<span>{scene.estimated_minutes} min</span></div>
-        <div className="scene-character-chips">{scene.characters.map((character) => <span key={character.id}>{character.title}</span>)}</div>
-        <div className="scene-card-actions"><button className="text-button" onClick={() => setEditing(scene)}>Edit card</button><button className="small-icon-button" onClick={() => void duplicateScene(scene)} title="Duplicate scene"><Plus size={13} /></button><button className="small-icon-button danger-text" onClick={() => void deleteScene(scene)} title="Delete scene"><Trash2 size={13} /></button></div>
-      </div>
-    </article>
-  }
-
   return <div className="filmmaker-page corkboard-page">
     <header className="workspace-heading">
-      <div><span className="eyebrow">BEATS, SCENES, AND THE SPACE BETWEEN</span><h1>Story <em>corkboard.</em></h1><p>Arrange the story visually. Cards link to characters and drafts, but never silently rewrite your screenplay.</p></div>
+      <div><span className="eyebrow">BEATS, SCENES, AND THE SPACE BETWEEN</span><h1>Story <em>corkboard.</em></h1><p>Pan on empty space. Drag cards, draw arrows or drop a resource onto a scene.</p></div>
       <button className="button primary" onClick={() => setEditing(null)}><Plus size={15} /> Add scene card</button>
     </header>
     <div className="corkboard-toolbar">
       <label className="structure-select"><span className="eyebrow">STRUCTURE</span><select value={settings?.structure ?? 'three-act'} onChange={(event) => void saveStructure(event.target.value)}>{structures.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
       {(settings?.structure === 'episode' || settings?.structure === 'tv-season') && <label className="episode-label"><span className="eyebrow">EPISODE / SEASON</span><input value={settings?.episode_label ?? ''} placeholder="Optional label" onChange={(event) => settings && setSettings({ ...settings, episode_label: event.target.value })} onBlur={() => settings && void api.saveStorySettings(token, memory.project.id, { structure: settings.structure, episode_label: settings.episode_label }).catch((problem) => onError(messageFrom(problem)))} /></label>}
-      <div className="workspace-tabs"><button className={tab === 'board' ? 'active' : ''} onClick={() => setTab('board')}><Columns3 size={14} /> Visual board</button><button className={tab==='acts'?'active':''} onClick={()=>setTab('acts')}>Acts &amp; episodes</button><button className={tab === 'timeline' ? 'active' : ''} onClick={() => setTab('timeline')}><Activity size={14} /> Timeline</button><button className={tab === 'outline' ? 'active' : ''} onClick={() => setTab('outline')}><FileImage size={14} /> Outline</button></div>
-      {tab==='board'&&<button className="button subtle small canvas-fullscreen" onClick={() => void toggleFullscreen()}><Maximize2 size={13} /> Full screen</button>}
+      <div className="workspace-tabs"><button className={tab === 'board' ? 'active' : ''} onClick={() => setTab('board')}><Columns3 size={14} /> Visual board</button><button className={tab==='acts'?'active':''} onClick={()=>setTab('acts')}>Acts &amp; episodes</button><button className={tab === 'timeline' ? 'active' : ''} onClick={() => setTab('timeline')}><Activity size={14} /> Timeline</button><button className={tab==='emotions'?'active':''} onClick={()=>setTab('emotions')}>Emotions</button><button className={tab === 'outline' ? 'active' : ''} onClick={() => setTab('outline')}><FileImage size={14} /> Outline</button></div>
     </div>
     {tab==='acts'&&<>
     <div className="link-controls">
     <select aria-label="Filter by appearance" value={cast} onChange={e=>filterCast(e.target.value)}><option value="">All characters</option>{memory.ideas.filter(i=>i.category==='character').map(i=><option key={i.id} value={i.id}>{i.title}</option>)}</select>
-    <button onClick={()=>{const name=prompt('Act or episode name')?.trim().slice(0,80);if(name)addLane([...extra,name])}}>＋ Act or episode</button>
+    <button onClick={()=>{const name=prompt('Act or episode name')?.trim().slice(0,80);if(name)studio.put(piece('lane',{title:name}))}}>＋ Act or episode</button>
     {previous&&<button onClick={()=>void move(previous,previous.act,true)}>Undo move</button>}
     <button onClick={()=>write(null)}>Screenplay →</button></div>
     <div className="act-grid">{orderedActs.map(act=>{
@@ -599,7 +459,7 @@ export function StoryCorkboard({ memory, token, onError, onNotice,refreshProject
      {!list.length&&<p>Drop a scene here</p>}
      {list.map(s=>{
        const still=stills.find(r=>r.has_image&&r.linked_ideas.some(i=>i.id===s.id))
-       return <article key={s.id} draggable onDragStart={e=>e.dataTransfer.setData('text/scene',s.id)}>
+       return <article key={s.id} draggable onDragStart={e=>{drag(e,s);e.dataTransfer.setData('text/scene',s.id)}}>
        {still&&<PortraitImage token={token} projectId={memory.project.id} referenceId={still.id} alt={still.title}/>}
        <small>{s.emotional_tone||'Tone open'} · {s.estimated_minutes} min</small>
        <button className="beat" onClick={()=>setEditing(s)}>{s.title}</button><p>{s.description}</p>
@@ -608,13 +468,8 @@ export function StoryCorkboard({ memory, token, onError, onNotice,refreshProject
        {s.screenplay_document_id&&<button className="text-button" onClick={()=>write(s.screenplay_document_id)}>Open draft →</button>}</article>
      })}</section>
     })}</div></>}
-    {tab === 'board' && <div className="story-canvas" ref={boardRef} style={{ minHeight: canvasHeight }} onDragOver={(event) => event.preventDefault()} onDrop={(event) => void dropOnBoard(event)}>
-      {orderedScenes.map((scene, index) => <SceneCardView key={scene.id} scene={scene} index={index} movable />)}
-      {!orderedScenes.length && <BlankSlate icon={<Columns3 size={22} />} title="A blank board, full of possibility" copy="Create your first scene card. Choose a story structure, add beats, and move them around the canvas." action={<button className="button outline small" onClick={() => setEditing(null)}><Plus size={13} /> Create the first scene</button>} />}
-    </div>}
-    {tab === 'timeline' && <div className="scene-timeline">
-      {orderedScenes.length ? orderedScenes.map((scene, index) => <div className="scene-timeline-item" key={scene.id}><div className="scene-timeline-marker">{String(index + 1).padStart(2, '0')}</div><div className="scene-timeline-connector" /><div className="scene-timeline-copy"><small>{scene.emotional_tone} · {scene.characters.map(c=>c.title).join(", ")}</small><span className="eyebrow">{scene.act} · {scene.estimated_minutes} MIN</span><h3>{scene.title}</h3><p>{scene.description || 'No scene summary yet.'}</p><button className="text-button" onClick={() => setEditing(scene)}>Edit details <ArrowUpRight size={12} /></button></div></div>) : <BlankSlate icon={<Activity size={22} />} title="The chronology begins with a beat" copy="Add scene cards to shape a story timeline." />}
-    </div>}
+    {tab==='board'&&<Board scenes={orderedScenes} memory={memory} edit={setEditing} create={()=>setEditing(null)} duplicate={duplicateScene} discard={deleteScene} stills={stills} reload={reload} write={write}/>}
+    {(tab==='timeline'||tab==='emotions')&&<Tracks scenes={orderedScenes} edit={setEditing} reload={reload} emotions={tab==='emotions'}/>}
     {tab === 'outline' && <div className="scene-outline">
       {orderedActs.map((act) => {
         const actScenes = orderedScenes.filter((scene) => scene.act === act)
@@ -706,6 +561,8 @@ export function VisualInspiration({ memory, token, onError, onNotice }: {
   const [refCategory, setRefCategory] = useState('cinematography')
   const [collectionTitle, setCollectionTitle] = useState('')
   const [file, setFile] = useState<File | null>(null)
+  const [batch,mark]=useState<string[]>([])
+  const [limit,more]=useState(24)
   const [linkedIdeaIds, setLinkedIdeaIds] = useState<string[]>([])
   const [relation, setRelation] = useState('reference')
   const [previewId, setPreviewId] = useState('')
@@ -734,6 +591,16 @@ export function VisualInspiration({ memory, token, onError, onNotice }: {
     (collectionId === 'all' || item.collection_id === collectionId)
     && (category === 'all' || item.category.toLowerCase() === category)
     && `${item.title} ${item.description} ${item.category} ${item.tags} ${item.creator}`.toLowerCase().includes(query.toLowerCase()))
+  const moreButton=useRef<HTMLButtonElement>(null)
+  useEffect(()=>{
+    const el=moreButton.current
+    if(!el||!window.IntersectionObserver)return
+    const observer=new IntersectionObserver(([entry])=>{
+      if(entry.isIntersecting){observer.disconnect();more(v=>v+24)}
+    })
+    observer.observe(el)
+    return()=>observer.disconnect()
+  },[limit,viewMode,visible.length])
   const photos=visible.filter(r=>r.has_image)
   const photo=photos[frame%photos.length]
   useEffect(()=>{
@@ -828,37 +695,36 @@ export function VisualInspiration({ memory, token, onError, onNotice }: {
         source_url: selected.source_url, creator: selected.creator, attribution: selected.attribution,
         tags: selected.tags, collection_id: selected.collection_id,
       })
-      await api.linkVisualReference(token, memory.project.id, selected.id, linkedIdeaIds, relation)
+      const preserveLabels = relation === (selected.linked_ideas[0]?.relation || 'reference')
+      const previous = selected.linked_ideas.map(i=>i.id)
+      if(!preserveLabels || previous.length!==linkedIdeaIds.length || linkedIdeaIds.some(id=>!previous.includes(id))){
+        await api.linkVisualReference(token, memory.project.id, selected.id, linkedIdeaIds,
+          preserveLabels?'reference':relation, preserveLabels)
+      }
       await refresh()
       onNotice('Visual reference details and links saved.')
     } catch (problem) { onError(messageFrom(problem)) }
     finally { setBusy(false) }
   }
 
-  async function updatePosition(event: React.DragEvent<HTMLDivElement>) {
-    event.preventDefault()
-    const referenceId = event.dataTransfer.getData('text/pearl-reference')
-    if (!referenceId) return
-    const reference = references.find((item) => item.id === referenceId)
-    if (!reference) return
-    const rect = event.currentTarget.getBoundingClientRect()
-    try {
-      await api.updateVisualReference(token, memory.project.id, referenceId, {
-        x: Math.max(0, Math.round(event.clientX - rect.left - 100)),
-        y: Math.max(0, Math.round(event.clientY - rect.top - 50)),
-      })
-      await refresh()
-    } catch (problem) { onError(messageFrom(problem)) }
+  function inspect(reference:VisualReference){
+    setSelectedId(reference.id);setLinkedIdeaIds(reference.linked_ideas.map(i=>i.id));setRelation(reference.linked_ideas[0]?.relation||'reference')
   }
-
+  async function importMany(files:File[]){
+    setBusy(true)
+    try{
+      for(const file of files)await api.uploadVisualReference(token,memory.project.id,file,{title:file.name.slice(0,160),category:refCategory,...(collectionId==='all'?{}:{collection_id:collectionId})})
+    }catch(e){onError(String(e))}finally{await refresh();setBusy(false)}
+  }
   async function handleDrop(event: React.DragEvent<HTMLDivElement>) {
     if (event.dataTransfer.files.length) {
       event.preventDefault()
+      if(event.dataTransfer.files.length>1)return importMany(Array.from(event.dataTransfer.files))
       const dropped = event.dataTransfer.files[0]
       if (dropped) { setFile(dropped); setTitle(dropped.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, '')); setCreateOpen(true) }
       return
     }
-    if (viewMode === 'canvas') await updatePosition(event)
+
   }
 
   async function handlePaste(event: React.ClipboardEvent<HTMLDivElement>) {
@@ -919,21 +785,31 @@ export function VisualInspiration({ memory, token, onError, onNotice }: {
       <select className="inspiration-category-select" value={category} onChange={(event) => setCategory(event.target.value)}><option value="all">All categories</option>{categories.map((item) => <option key={item}>{item}</option>)}</select>
       {photos.length>0&&<button className="button outline" onClick={()=>{advance(0);reel(true)}}><Maximize2 size={15}/>Screening view</button>}<div className="workspace-tabs inspiration-view-tabs"><button className={viewMode === 'gallery' ? 'active' : ''} onClick={() => void changeView('gallery')}><Images size={14} /> Gallery</button><button className={viewMode === 'canvas' ? 'active' : ''} onClick={() => void changeView('canvas')}><Focus size={14} /> Moodboard</button></div>
     </div>
+    <div className="studio-ui studio-row">
+    <button disabled={!batch.length} onClick={()=>ask('Prepare a visual direction brief. Analyse composition, palette, lighting and atmosphere across these images.',references.filter(r=>batch.includes(r.id)).map(r=>({title:r.title,image:r.id})))}>Visual brief · {batch.length}/10</button>
+    {!!batch.length&&<button onClick={()=>mark([])}>Clear selection</button>}
+    <small>Choose images for a brief. Review them before sending to OpenAI.</small></div>
     <p className="inspiration-drop-hint"><FileImage size={13} /> Drop an image, or paste one while this board is focused. JPEG, PNG, and WebP files are kept in private project storage.</p>
-    <div className={`visual-board ${viewMode === 'canvas' ? 'moodboard-canvas' : 'visual-masonry'}`}
-      onDragOver={(event) => event.preventDefault()} onDrop={(event) => void handleDrop(event)} onPaste={(event) => void handlePaste(event)} tabIndex={0} aria-label="Visual inspiration board">
-      {visible.map((reference, index) => <article key={reference.id} className={`visual-reference-card visual-reference-${index % 4} ${selectedId === reference.id ? 'selected' : ''}`}
-        tabIndex={0} role="button" onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();event.currentTarget.click()}}}
-        draggable={viewMode === 'canvas'} style={viewMode === 'canvas' ? { left: reference.x, top: reference.y } : undefined}
-        onDragStart={(event) => event.dataTransfer.setData('text/pearl-reference', reference.id)}
-        onClick={() => { setSelectedId(reference.id); setLinkedIdeaIds(reference.linked_ideas.map((idea) => idea.id)); setRelation(reference.linked_ideas[0]?.relation ?? 'reference') }}>
+    <div onDragOver={e=>e.preventDefault()} onDrop={e=>void handleDrop(e)} onPaste={e=>void handlePaste(e)} tabIndex={0} aria-label="Visual inspiration board">
+    {viewMode==='canvas'?<Canvas key={collectionId} kind="photo" scope={collectionId} create={()=>setCreateOpen(true)}
+      tiles={visible.map((r,i)=>({key:r.id,prior:r.x||r.y?{x:r.x,y:r.y}:undefined,x:i%3*264,y:Math.floor(i/3)*325,label:r.title,open:()=>inspect(r),
+       body:<><VisualReferenceImage token={token} projectId={memory.project.id} reference={r} onError={onError}/><b>{r.title}</b></>}))}>
+       <div className="floor-empty"><button onClick={()=>setCreateOpen(true)}>Add image or source</button></div>
+    </Canvas>:<div className="visual-board visual-masonry">
+      {visible.slice(0,limit).map((reference, index) => <article key={reference.id} className={`visual-reference-card visual-reference-${index % 4} ${selectedId === reference.id ? 'selected' : ''}`}
+        tabIndex={0} role="button" onKeyDown={event=>{if(event.target===event.currentTarget&&(event.key==='Enter'||event.key===' ')){event.preventDefault();event.currentTarget.click()}}}
+        draggable onDragStart={e=>drag(e,{title:reference.title,image:reference.has_image?reference.id:undefined,text:reference.description})}
+        onClick={()=>inspect(reference)}>
+        {reference.has_image&&<button aria-label={'Select '+reference.title} aria-pressed={batch.includes(reference.id)} className="choose-photo" onClick={e=>{e.stopPropagation();if(batch.includes(reference.id))mark(batch.filter(i=>i!==reference.id));else if(batch.length<10)mark([...batch,reference.id]);else flash('Select up to ten images')}}>{batch.includes(reference.id)?'✓':'＋'}</button>}
         <div className="visual-reference-image"><VisualReferenceImage token={token} projectId={memory.project.id} reference={reference} onError={onError} /><span className="visual-category-tag">{reference.category}</span></div>
         <div className="visual-reference-copy"><h3>{reference.title}</h3>{reference.description && <p>{reference.description}</p>}<div><span>{reference.creator || reference.collection_title || 'Project reference'}</span>{reference.source_url && <ExternalLink size={12} />}</div></div>
       </article>)}
       {!visible.length && <BlankSlate icon={<Images size={22} />} title={references.length ? 'No matching references' : 'A board before the image'} copy={references.length ? 'Adjust your search or category filters.' : 'Save an image, import a Pin URL, or add a source link. Your project will become a visual research space.'} action={!references.length ? <button className="button outline small" onClick={() => setCreateOpen(true)}><Plus size={13} /> Add the first reference</button> : undefined} />}
+    </div>}
+    {viewMode==='gallery'&&limit<visible.length&&<button className="button outline" ref={moreButton} onClick={()=>more(limit+24)}>Load more</button>}
     </div>
     <aside className="visual-board-footnote"><span>PEARL stores uploaded files privately; external links remain linked to their original source.</span><button onClick={() => setCreateOpen(true)}>Add image or source <Plus size={13} /></button></aside>
-    {selected && <WorkspaceModal title="Reference details" onClose={() => { setSelectedId(''); setPreviewId('') }}><form className="workspace-form reference-inspector-form" onSubmit={(event) => void saveDetails(event)}>{selected.has_image&&<Palette token={token} project={memory.project.id} item={selected}/>}
+    {selected && <WorkspaceModal title="Reference details" onClose={() => { setSelectedId(''); setPreviewId('') }}><form className="workspace-form reference-inspector-form" onSubmit={(event) => void saveDetails(event)}>{selected.has_image&&<Palette token={token} project={memory.project.id} item={selected}/>}{selected.has_image&&<Cutout image={selected} reload={refresh}/>}
       <label>Title<input value={selected.title} onChange={(event) => setReferences((current) => current.map((item) => item.id === selected.id ? { ...item, title: event.target.value } : item))} required /></label>
       <label>Category<select value={selected.category} onChange={(event) => setReferences((current) => current.map((item) => item.id === selected.id ? { ...item, category: event.target.value } : item))}>{visualCategories.map((item) => <option key={item}>{item}</option>)}</select></label>
       <label>Notes<textarea rows={3} value={selected.description} onChange={(event) => setReferences((current) => current.map((item) => item.id === selected.id ? { ...item, description: event.target.value } : item))} /></label>

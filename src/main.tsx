@@ -11,3 +11,4 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 )
 import './studio.css'
 import './atelier.css'
+import './lilac.css'
