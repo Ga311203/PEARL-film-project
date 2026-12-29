@@ -1,3 +1,4 @@
+import {MapHelp} from './Universe'
 import {Materials,Palette,Arc,usePlace} from './StudioTools'
 import {
   Activity, ArrowLeft, ArrowUpRight, Check, ChevronDown, Columns3, ExternalLink,
@@ -111,10 +112,11 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [portraitId, setPortraitId] = useState('')
-  const [relationOpen, setRelationOpen] = useState(false)
-  const [relationFrom, setRelationFrom] = useState('')
-  const [relationTo, setRelationTo] = useState('')
-  const [relationLabel, setRelationLabel] = useState('friendship')
+  const pendingPosition=useRef<{x:number;y:number}>()
+  function startCharacter(point?:{x:number;y:number}){
+    pendingPosition.current=point
+    setCreateOpen(true)
+  }
   const [activeEdge, setActiveEdge] = useState<{ id: string; label: string } | null>(null)
   const studio=useStudio()
 
@@ -157,6 +159,9 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
         origin: 'user', source_recording_id: null,
       })
       await api.saveCharacterProfile(token, memory.project.id, idea.id, {})
+      if(pendingPosition.current)studio.put(piece('cast',{subject:idea.id,...pendingPosition.current}))
+      pendingPosition.current=undefined
+      setQuery('')
       await refresh()
       setSelectedId(idea.id)
       if(tab!=='map')setTab('profile')
@@ -189,19 +194,6 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
     finally { setBusy(false) }
   }
 
-  async function connectCharacters(event: React.FormEvent) {
-    event.preventDefault()
-    if (!relationFrom || !relationTo || relationFrom === relationTo) return
-    setBusy(true)
-    try {
-      await api.createConnection(token, memory.project.id, relationFrom, relationTo, relationLabel.trim() || 'related')
-      await Promise.all([refresh(),studio.refresh()])
-      setRelationOpen(false)
-      onNotice('Character relationship saved to the shared creative universe.')
-    } catch (problem) { onError(messageFrom(problem)) }
-    finally { setBusy(false) }
-  }
-
   async function saveEdgeLabel(event: React.FormEvent) {
     event.preventDefault()
     if (!activeEdge || !activeEdge.label.trim()) return
@@ -230,17 +222,19 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
     : undefined
 
   return <div className="filmmaker-page character-page">
-    <header className="workspace-heading">
-      <div><span className="eyebrow">A CAST OF INNER WORLDS</span><h1>Character <em>universe.</em></h1><p>Move portraits, draw connections and follow each relationship through the film.</p></div>
-      <button className="button primary" onClick={() => setCreateOpen(true)}><Plus size={15} /> New character</button>
+    <header className="workspace-heading u-header">
+      <div><h1>Character <em>universe.</em></h1><p>{tab==='map'?'Select a portrait to see relationships. Drag portraits to move them.':tab==='gallery'?'Select a character to open their dossier.':'Edit the character’s story, appearance and motivations.'}</p></div>
+      <div className="u-actions">{tab==='map'&&<MapHelp cast/>}
+      <button className="button primary" onClick={()=>startCharacter()}><Plus size={16}/>New character</button></div>
     </header>
-    <div className="workspace-toolbar character-toolbar">
-      <div className="workspace-tabs" role="tablist" aria-label="Character views">
-        <button className={tab === 'gallery' ? 'active' : ''} onClick={() => setTab('gallery')}><LayoutGrid size={14} /> Gallery</button>
-        <button className={tab === 'map' ? 'active' : ''} onClick={() => setTab('map')}><UsersRound size={14} /> Relationship map</button>
-        <button className={tab === 'profile' ? 'active' : ''} onClick={() => selected && setTab('profile')} disabled={!selected}><FileImage size={14} /> Dossier</button>
+    <div className="u-tools u-characters">
+      <div className="u-modes" role="group" aria-label="Character views">
+        <button aria-pressed={tab==='map'} onClick={()=>setTab('map')}><UsersRound size={15}/>Relationship map</button>
+        <button aria-pressed={tab==='gallery'} onClick={()=>setTab('gallery')}><LayoutGrid size={15}/>Gallery</button>
+        <button aria-pressed={tab==='profile'} onClick={()=>{if(!selected&&characters.length)setSelectedId(characters[0].id);setTab('profile')}}><FileImage size={15}/>Dossier</button>
       </div>
-      <label className="workspace-search"><Search size={14} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a character…" aria-label="Search characters" /></label>
+      {tab!=='profile'?<label className="u-search"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a character…" aria-label="Search characters" />{query&&<button aria-label="Clear search" onClick={()=>setQuery('')}><X size={15}/></button>}</label>:
+       characters.length>0&&<select aria-label="Choose dossier" value={selectedId} onChange={e=>setSelectedId(e.target.value)}>{characters.map(p=><option key={p.id} value={p.id}>{p.title}</option>)}</select>}
     </div>
     {tab === 'gallery' && <section className="character-gallery">
       {filtered.map((character, index) => <button key={character.id} className={`character-gallery-card character-gallery-card-${index % 3}`} onClick={() => { setSelectedId(character.id); setTab('profile') }}>
@@ -251,11 +245,10 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
         </div>
         <div className="character-gallery-copy"><span className="eyebrow">{character.development_status || 'IN DEVELOPMENT'}{character.age ? ` · ${character.age}` : ''}</span><h2>{character.title}</h2><p>{character.description || character.personality || 'A character waiting to be discovered.'}</p><small>{character.relationships.length} relationship{character.relationships.length === 1 ? '' : 's'} · {character.emotional_development ? 'Arc in progress' : 'Dossier in progress'}</small></div>
       </button>)}
-      {!filtered.length && <BlankSlate icon={<UsersRound size={22} />} title={query ? 'No matching characters' : 'An ensemble takes shape'} copy={query ? 'Try another name, role, or characteristic.' : 'Create a character dossier to connect a person to the story, scenes, and visual references.'} action={!query ? <button className="button outline small" onClick={() => setCreateOpen(true)}><Plus size={13} /> Create a character</button> : undefined} />}
+      {!filtered.length && <BlankSlate icon={<UsersRound size={22} />} title={query ? 'No matching characters' : 'An ensemble takes shape'} copy={query ? 'Try another name, role, or characteristic.' : 'Create a character dossier to connect a person to the story, scenes, and visual references.'} action={!query ? <button className="button outline small" onClick={() => startCharacter()}><Plus size={13} /> Create a character</button> : undefined} />}
     </section>}
-    {tab==='map'&&<Cast memory={memory} people={filtered} refresh={refresh} photos={visuals} create={()=>setCreateOpen(true)}
-      profile={id=>{setSelectedId(id);setTab('profile')}}
-      connect={(a,b)=>{setRelationFrom(a);setRelationTo(b);setRelationOpen(true)}}
+    {tab==='map'&&<Cast memory={memory} people={filtered} allPeople={characters} refresh={refresh} photos={visuals} create={startCharacter} clearSearch={()=>setQuery('')}
+      selected={selectedId} select={setSelectedId} profile={id=>{setSelectedId(id);setTab('profile')}}
       edge={(id,label)=>setActiveEdge({id,label})}/>}
     {tab === 'profile' && (selected && draft ? <section className="character-dossier">
       <header className="dossier-cover">
@@ -276,7 +269,6 @@ export function CharacterUniverse({ memory, token, onError, onNotice }: {
       </form>
     </section> : <BlankSlate icon={<UsersRound size={22} />} title="Choose a character dossier" copy="Select a character in the gallery, or create one to begin." action={<button className="button outline small" onClick={() => setTab('gallery')}>Open ensemble</button>} />)}
     {createOpen && <WorkspaceModal title="Create a character" onClose={() => setCreateOpen(false)}><form className="workspace-form" onSubmit={(event) => void addCharacter(event)}><label>Character name<input autoFocus value={newName} onChange={(event) => setNewName(event.target.value)} required maxLength={200} /></label><label>First impression<textarea rows={3} value={newDescription} onChange={(event) => setNewDescription(event.target.value)} /></label><div className="modal-actions"><button type="button" className="button subtle small" onClick={() => setCreateOpen(false)}>Cancel</button><button className="button primary small" disabled={busy}><Plus size={13} /> Create dossier</button></div></form></WorkspaceModal>}
-    {relationOpen && <WorkspaceModal title="Map a character relationship" onClose={() => setRelationOpen(false)}><form className="workspace-form" onSubmit={(event) => void connectCharacters(event)}><label>First character<select value={relationFrom} onChange={(event) => setRelationFrom(event.target.value)} required><option value="">Choose a character</option>{characters.map((character) => <option key={character.id} value={character.id}>{character.title}</option>)}</select></label><label>Relationship<input value={relationLabel} onChange={(event) => setRelationLabel(event.target.value)} placeholder="family, rivalry, secret…" required /></label><label>Connected character<select value={relationTo} onChange={(event) => setRelationTo(event.target.value)} required><option value="">Choose a character</option>{characters.filter((character) => character.id !== relationFrom).map((character) => <option key={character.id} value={character.id}>{character.title}</option>)}</select></label><div className="modal-actions"><button type="button" className="button subtle small" onClick={() => setRelationOpen(false)}>Cancel</button><button className="button primary small" disabled={busy}>Save relationship</button></div></form></WorkspaceModal>}
     {activeEdge && <WorkspaceModal title="Edit relationship" onClose={() => setActiveEdge(null)}><form className="workspace-form" onSubmit={(event) => void saveEdgeLabel(event)}><label>Relationship label<input value={activeEdge.label} onChange={(event) => setActiveEdge((current) => current ? { ...current, label: event.target.value } : current)} required maxLength={80} /></label><div className="modal-actions"><button type="button" className="button danger small" onClick={() => void deleteEdge()}><Trash2 size={13} /> Remove</button><button className="button primary small">Save label</button></div></form></WorkspaceModal>}
   </div>
 }
