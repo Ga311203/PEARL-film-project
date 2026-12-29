@@ -1,4 +1,6 @@
-import {Studio,Bin,drag} from './Workspace'
+import {useLinker,MapHelp,GuideBlank,travel} from './Universe'
+import {List, Scan, SlidersHorizontal, Network, ArrowRight, Pencil, Unlink, LocateFixed} from 'lucide-react'
+import {Studio,Bin,drag,Sheet} from './Workspace'
 import {Portals,ProjectStyle,LiveTimeline} from './Home'
 import {Writer,sceneText} from './Writer'
 import {Tools,usePlace,suggest} from './StudioTools'
@@ -10,7 +12,7 @@ import {
 } from 'lucide-react'
 import {
   Background, BackgroundVariant, Controls, MiniMap, ReactFlow,
-  type Connection as FlowConnection, type Edge, type Node, type NodeProps,
+  type ReactFlowInstance, type Edge, type Node, type NodeProps,
   Handle, Position, applyEdgeChanges, applyNodeChanges,
 } from '@xyflow/react'
 import { lazy,Suspense,useLayoutEffect,useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -23,7 +25,7 @@ const VoiceArchive=lazy(()=>import('./workspaces').then(m=>({default:m.VoiceArch
 const ProductionPage=lazy(()=>import('./pages').then(m=>({default:m.ProductionPage})))
 
 type View = 'lab' | 'home' | 'projects' | 'map' | 'partner' | 'writing' | 'inbox' | 'global' | 'timeline' | 'voice' | 'characters' | 'corkboard' | 'inspiration' | 'locations' | 'cinematography' | 'storyboards'
-type IdeaNodeData = { idea: Idea; onOpen: (idea: Idea) => void }
+type IdeaNodeData = { idea: Idea; count:number; onOpen: (idea: Idea) => void }
 type IdeaNode = Node<IdeaNodeData, 'idea'>
 type MapPerspective = 'universe' | 'characters' | 'narrative' | 'timeline' | 'themes' | 'locations' | 'visual' | 'unfinished'
 type PositionSnapshot = Record<string, { x: number; y: number }>
@@ -58,9 +60,9 @@ function IdeaCard({ data, selected }: NodeProps<IdeaNode>) {
   return (
     <button className={`idea-node ${tone} ${selected ? 'node-selected' : ''} ${category === 'character' ? 'round-node' : category === 'scene' ? 'scene-node' : ''}`} onClick={() => data.onOpen(data.idea)} aria-label={`Open ${data.idea.title}`}>
       <Handle type="target" position={Position.Left} />
-      <span className="node-category">{data.idea.category}</span>
+      <span className="node-category"><i/>{data.idea.category}</span>
       <strong>{data.idea.title}</strong>
-      <span className="node-origin">{data.idea.origin === 'ai' ? 'AI suggestion' : data.idea.origin === 'transcript' ? 'From recording' : 'Your idea'}</span>
+      <span className="node-origin"><span><Link2 size={12}/>{data.count}</span>{data.idea.origin === 'ai' ? 'AI suggestion' : data.idea.origin === 'transcript' ? 'From recording' : 'Your idea'}</span>
       <Handle type="source" position={Position.Right} />
     </button>
   )
@@ -149,7 +151,7 @@ function App() {
   useEffect(()=>{putTabs([]);openBin(false)},[projectId])
   useEffect(()=>{if(view!=='home'&&view!=='projects')putTabs(t=>t.includes(view)?t:[...t.slice(-5),view])},[view,projectId])
   const [creating, setCreating] = useState(false)
-  const [mood,chooseMood]=usePlace<string>('mood-v2','lilac')
+  const [mood,chooseMood]=usePlace<string>('mood-v3','fuchsia')
   const [layout,arrange]=usePlace<string>('layout','cinema')
   useEffect(()=>{document.documentElement.dataset.mood=mood},[mood])
   useEffect(()=>{
@@ -813,7 +815,7 @@ function SettingsModal({ settings, onSave, onClose,palette,arrangement,options }
     setBusy(true)
     void onSave(form,mood,layout).finally(() => setBusy(false))
   }}>
-    <label>Studio palette<select className="mood" aria-label="Studio colour palette" title="Studio colour palette" value={mood} onChange={e=>chooseMood(e.target.value)}><option value="lilac">Amethyst</option><option value="forest">Forest</option><option value="ocean">Atlantic</option><option value="wine">Merlot</option></select></label>
+    <label>Studio palette<select className="mood" aria-label="Studio colour palette" title="Studio colour palette" value={mood} onChange={e=>chooseMood(e.target.value)}><option value="fuchsia">Fuchsia</option><option value="lilac">Amethyst</option><option value="forest">Forest</option><option value="ocean">Atlantic</option><option value="wine">Merlot</option></select></label>
     <label>Home layout<select value={layout} onChange={e=>arrange(e.target.value)}><option value="cinema">Cinematic</option><option value="capture">Capture first</option><option value="compact">Compact</option></select></label>
     {options}<label>Your name<input value={form.display_name} onChange={(event) => setForm({ ...form, display_name: event.target.value })} maxLength={80} required /></label>
     <label>Greeting<input value={form.greeting} onChange={(event) => setForm({ ...form, greeting: event.target.value })} maxLength={120} required /></label>
@@ -1236,16 +1238,62 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
   const [editDescription, setEditDescription] = useState('')
   const [editCategory, setEditCategory] = useState('thought')
   const [editStatus, setEditStatus] = useState('active')
-  const [searchOpen, setSearchOpen] = useState(false)
+  const [filters, showFilters] = useState(false)
+  const [list, setList] = useState(false)
+  const [saving,setSaving]=useState(false)
+  const [suggestions,viewSuggestions]=useState(false)
+  const [addAt,place]=useState<{x:number;y:number}>()
+  const flow = useRef<ReactFlowInstance<IdeaNode,Edge>>()
+  const [locate,go]=useState('')
+  const [exportOpen,openExport]=useState(false)
+  const linker=useLinker(memory.ideas,memory,async id=>{
+    await onRefresh()
+    setSelectedConnectionId('')
+    setSelected(memory.ideas.find(i=>i.id===id)||null)
+    setEditing(false)
+    viewSuggestions(false)
+  })
   const [showAddIdea, setShowAddIdea] = useState(false)
   const [newTitle, setNewTitle] = useState('')
   const [newDescription, setNewDescription] = useState('')
   const [newCategory, setNewCategory] = useState('thought')
   const mapRef = useRef<HTMLDivElement>(null)
   const dragStartRef = useRef<PositionSnapshot | null>(null)
-  const autoLayoutKeyRef = useRef('')
-  const nodeOpen = useCallback((idea: Idea) => { setSelected(idea); setEditing(false) }, [])
-
+  const nodeOpen = useCallback((idea:Idea)=>{
+    if(linker.pick(idea.id))return
+    setSelectedConnectionId('')
+    setSelected(idea)
+    setEditing(false)
+  },[linker.pick])
+  const counts=useMemo(()=>{
+    const counts=new window.Map<string,number>()
+    memory.connections.forEach(c=>[c.source_id,c.target_id].forEach(id=>counts.set(id,(counts.get(id)||0)+1)))
+    return counts
+  },[memory.connections])
+  function clear(){
+    setPerspective('universe');setQuery('');setFilter('all');setFocusMode(false);dimensionSet('');limit('');step(1)
+  }
+  function fit(){
+    void flow.current?.fitView({padding:.15,maxZoom:1.12,duration:travel()})
+  }
+  function visit(idea:Idea){
+    if(linker.pick(idea.id))return
+    if(!filtered.some(i=>i.id===idea.id))clear()
+    nodeOpen(idea);setList(false);go(idea.id)
+  }
+  function startLink(){
+    setSelectedConnectionId('');setEditing(false);showFilters(false)
+    if(list||filtered.length<2)linker.open(selected?.id)
+    else linker.start(selected?.id)
+  }
+  function openLink(id:string,label:string){
+    linker.cancel();setSelectedConnectionId(id);setConnectionLabel(label)
+  }
+  function startAdd(pos?:{x:number;y:number}){
+    linker.cancel();place(pos)
+    if(!newTitle&&!newDescription)setNewCategory(filter!=='all'?filter:perspective==='characters'?'character':perspective==='themes'?'theme':perspective==='locations'?'location':'thought')
+    setShowAddIdea(true)
+  }
   const perspectiveIdeas = useMemo(() => memory.ideas.filter((idea) => {
     const category = idea.category.toLowerCase()
     if (perspective === 'characters') return category === 'character'
@@ -1284,28 +1332,42 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
       position: perspective === 'timeline'
         ? { x: 80 + index * 235, y: 180 }
         : { x: Number.isFinite(idea.x) ? idea.x : 80 + (index % 4) * 245, y: Number.isFinite(idea.y) ? idea.y : 70 + Math.floor(index / 4) * 170 },
-      data: { idea, onOpen: nodeOpen },
+      data: { idea, count:counts.get(idea.id)||0, onOpen: nodeOpen },
     })) as IdeaNode[]
-    const overlap = perspective !== 'timeline' && savedNodes.some((node, index) =>
-      savedNodes.slice(index + 1).some((other) =>
-        Math.abs(node.position.x - other.position.x) < 190 && Math.abs(node.position.y - other.position.y) < 120))
-    const laidOutNodes = overlap ? savedNodes.map((node, index) => ({
-      ...node,
-      position: { x: 80 + (index % 4) * 250, y: 70 + Math.floor(index / 4) * 170 },
-    })) : savedNodes
-    setNodes(laidOutNodes)
-    setEdges(links.filter((edge) => validIds.has(edge.source_id) && validIds.has(edge.target_id))
-      .map((edge) => ({ id: edge.id, source: edge.source_id, target: edge.target_id, label: edge.label, type: 'default', animated:false, style: {strokeDasharray:edge.id.startsWith('guess:')?'6 5':undefined,stroke:edge.id.startsWith('guess:')?'#b76537':'#779789', strokeWidth: 1.5 }, labelStyle: { fill: '#897e73', fontSize: 10 } })))
-    if (overlap && filtered.length===memory.ideas.length && !focusMode && !relation && !dimension) {
-      const signature = `${memory.project.id}:${filtered.map((idea) => idea.id).sort().join(',')}`
-      if (autoLayoutKeyRef.current !== signature) {
-        autoLayoutKeyRef.current = signature
-        Promise.all(laidOutNodes.map((node) =>
-          api.patchIdea(token, memory.project.id, node.id, node.position),
-        )).then(onRefresh).catch((problem) => onError(messageFrom(problem)))
-      }
-    }
-  }, [filtered, links, memory.project.id, nodeOpen, onError, onRefresh, perspective, token])
+    // Reading or filtering a project must never write new positions.
+    const near=new Set(links.filter(c=>selected&&[c.source_id,c.target_id].includes(selected.id)).flatMap(c=>[c.source_id,c.target_id]))
+    const anchor=linker.picking??selected?.id
+    const inspecting=selected&&validIds.has(selected.id)&&linker.picking===null
+    setNodes(savedNodes.map(n=>({...n,className:n.id===anchor?'u-selected':inspecting&&near.size&&!near.has(n.id)?'u-muted':''})))
+    setEdges(links.filter(c=>validIds.has(c.source_id)&&validIds.has(c.target_id)).map(c=>{
+      const guess=c.id.startsWith('guess:')
+      const hot=selectedConnectionId===c.id||inspecting&&[c.source_id,c.target_id].includes(selected.id)
+      return {id:c.id,source:c.source_id,target:c.target_id,label:c.label,
+        interactionWidth:26,style:{strokeDasharray:guess?'6 5':undefined,stroke:guess?'var(--u-guess)':'var(--accent)',strokeWidth:hot?3:2,opacity:inspecting&&!hot?.26:.95},
+        labelStyle:{fontSize:12,fill:'var(--ink)'},labelBgStyle:{fill:'var(--panel-strong)'},labelBgBorderRadius:6}
+    }))
+  },[filtered,links,counts,nodeOpen,perspective,selected?.id,selectedConnectionId,linker.picking])
+  const hasFilters=filter!=='all'||!!query||!!dimension||!!relation||focusMode||perspective!=='universe'
+  const previousFilter=useRef('')
+  useEffect(()=>{
+    const key=JSON.stringify([filter,query,dimension,relation,focusMode,depth,perspective,focusMode?selected?.id:''])
+    const changed=!!previousFilter.current&&previousFilter.current!==key
+    previousFilter.current=key
+    if(list)return
+    if(!locate&&!changed&&(!hasFilters||!filtered.length))return
+    const handle=window.setTimeout(()=>{
+      if(locate){
+        const node=flow.current?.getNode(locate)
+        if(node)void flow.current?.setCenter(node.position.x+92,node.position.y+57,{zoom:1.05,duration:travel()})
+        go('')
+      }else fit()
+    },110)
+    return()=>clearTimeout(handle)
+  },[filter,query,dimension,relation,focusMode,depth,perspective,focusMode?selected?.id:'',list,locate,filtered.length])
+  useEffect(()=>{
+    if(!selected||filtered.some(i=>i.id===selected.id)||locate||editing)return
+    setSelected(null);setFocusMode(false)
+  },[filtered,selected,locate,editing])
 
   useEffect(() => {
     const onFullscreenChange = () => setFullScreen(document.fullscreenElement === mapRef.current)
@@ -1328,17 +1390,6 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
   }, [selected?.source_recording_id, token])
-
-  const connect = useCallback(async (connection: FlowConnection) => {
-    if (!connection.source || !connection.target) return
-    try {
-      await api.createConnection(token, memory.project.id, connection.source, connection.target)
-      await onRefresh()
-    } catch (problem) {
-      onError(messageFrom(problem))
-      await onRefresh()
-    }
-  }, [memory.project.id, onError, onRefresh, token])
 
   async function saveIdea() {
     if (!selected) return
@@ -1364,7 +1415,10 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
       return
     }
     try {
-      await api.createIdea(token, memory.project.id, {
+      if(saving)return
+      setSaving(true)
+      const created = await api.createIdea(token, memory.project.id, {
+        ...addAt,
         title: newTitle.trim(),
         description: newDescription.trim(),
         category: newCategory,
@@ -1372,14 +1426,16 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
         source_recording_id: null,
         status: 'unexplored',
       })
-      setShowAddIdea(false)
+      setShowAddIdea(false);clear();setList(false);place(undefined);setSelectedConnectionId('');setEditing(false)
       setNewTitle('')
       setNewDescription('')
       await onRefresh()
-    } catch (problem) { onError(messageFrom(problem)) }
+      setSelected(created);go(created.id)
+    } catch (problem) { onError(messageFrom(problem)) }finally{setSaving(false)}
   }
 
   async function dragStop(_: MouseEvent | TouchEvent, node: IdeaNode) {
+    if(perspective==='timeline')return
     let position = { ...node.position }
     const occupied = nodes.filter((item) => item.id !== node.id)
     while (occupied.some((item) => Math.abs(item.position.x - position.x) < 190 && Math.abs(item.position.y - position.y) < 120)) {
@@ -1394,6 +1450,7 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
     dragStartRef.current = null
     try {
       await api.patchIdea(token, memory.project.id, node.id, position)
+      await onRefresh()
     } catch (problem) { onError(messageFrom(problem)) }
   }
 
@@ -1444,6 +1501,7 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
     })
     setNodes((current) => current.map((node) => after[node.id] ? { ...node, position: after[node.id] } : node))
     recordHistory(before, after)
+    window.setTimeout(fit,80)
     try {
       await Promise.all(Object.entries(after).map(([id, position]) => api.patchIdea(token, memory.project.id, id, position)))
       await onRefresh()
@@ -1458,6 +1516,7 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
   }
 
   function downloadGraph(format: 'json' | 'svg') {
+    openExport(false)
     const mapNodes = nodes.map((node) => ({
       id: node.id, title: node.data.idea.title, description: node.data.idea.description,
       category: node.data.idea.category, origin: node.data.idea.origin, status: node.data.idea.status,
@@ -1471,8 +1530,9 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
       mimeType = 'application/json'
       extension = 'json'
     } else {
-      const width = Math.max(1000, ...nodes.map((node) => node.position.x + 230))
-      const height = Math.max(600, ...nodes.map((node) => node.position.y + 150))
+      const left=Math.min(0,...nodes.map(n=>n.position.x-32)),top=Math.min(0,...nodes.map(n=>n.position.y-32))
+      const width = Math.max(1000, ...nodes.map((node) => node.position.x + 230))-left
+      const height = Math.max(600, ...nodes.map((node) => node.position.y + 150))-top
       const xml = (value: string) => value.replace(/[<>&'"]/g, (char) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[char] ?? char)
       const edgeMarkup = edges.map((edge) => {
         const source = nodes.find((node) => node.id === edge.source)
@@ -1490,7 +1550,7 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
         const fill = colors[idea.category.toLowerCase()] ?? '#f0ede5'
         return `<g transform="translate(${node.position.x} ${node.position.y})"><rect width="183" height="106" rx="12" fill="${fill}" stroke="#cfc6b7"/><text x="14" y="27" fill="#827b70" font-size="10" letter-spacing="1">${xml(idea.category.toUpperCase())}</text><text x="14" y="52" fill="#393832" font-size="15" font-family="Georgia">${xml(idea.title.slice(0, 27))}</text><text x="14" y="76" fill="#89877f" font-size="10">${xml(idea.origin === 'ai' ? 'AI suggestion' : 'Your idea')}</text></g>`
       }).join('')
-      content = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#f5f3ed"/>${edgeMarkup}${nodeMarkup}</svg>`
+      content = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${left} ${top} ${width} ${height}"><rect x="${left}" y="${top}" width="100%" height="100%" fill="#f5f3ed"/>${edgeMarkup}${nodeMarkup}</svg>`
       mimeType = 'image/svg+xml'
       extension = 'svg'
     }
@@ -1505,6 +1565,7 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
     if (!selected || !window.confirm(`Move “${selected.title}” to Recently removed?`)) return
     try {
       await api.deleteIdea(token, memory.project.id, selected.id)
+      setHistory([]);setHistoryCursor(0)
       setSelected(null)
       setFocusMode(false)
       await onRefresh()
@@ -1522,7 +1583,7 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
   }
 
   async function deleteSelectedConnection() {
-    if (!selectedConnection) return
+    if (!selectedConnection || !confirm('Remove this link? Both ideas will stay on the map.')) return
     try {
       await api.deleteConnection(token, memory.project.id, selectedConnection.id)
       setSelectedConnectionId('')
@@ -1533,58 +1594,100 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
   const related = selected ? memory.connections.filter((edge) => edge.source_id === selected.id || edge.target_id === selected.id)
     .map((edge) => memory.ideas.find((idea) => idea.id === (edge.source_id === selected.id ? edge.target_id : edge.source_id))).filter((idea): idea is Idea => Boolean(idea)) : []
 
+  function closeDetail(){setSelected(null);setSelectedConnectionId('');setFocusMode(false);setEditing(false)}
+  const titleOf=(id:string)=>memory.ideas.find(i=>i.id===id)?.title
+  const filterCount=[dimension,relation,filter!=='all',perspective!=='universe'].filter(Boolean).length
+  const picking=linker.picking!==null
+  const rows=[...filtered].sort((a,b)=>a.title.localeCompare(b.title))
+  const showIndex=(items:Idea[])=>items.map(i=><button className="u-entry" key={i.id} onClick={()=>visit(i)}>
+   <i className={'u-dot '+(categoryColors[i.category.toLowerCase()]||'pearl')}/>
+   <span><b>{i.title}</b><small>{i.category}</small></span><LocateFixed size={15}/>
+  </button>)
   return (
-    <div className={`map-page ${fullScreen ? 'fullscreen' : ''}`} ref={mapRef}>
-      <div className="page-heading map-heading"><div><div className="eyebrow">A LIVING MAP OF YOUR IMAGINATION</div><h1>Idea <em>landscape</em></h1><p>Move a thought. Draw a line between two things. See what starts to surface.</p></div><div className="map-heading-actions"><button className="button outline" onClick={() => setSearchOpen((open) => !open)}><Search size={15} /> Search map</button><button className="button primary" onClick={() => setShowAddIdea(true)}><Plus size={15} /> Add an idea</button></div></div>
-      <div className="link-controls">
- <select value={dimension} aria-label="Scene filters" onChange={e=>dimensionSet(e.target.value)}><option value="">All tones and purposes</option>{['tone','purpose'].map(field=><optgroup key={field} label={field==='tone'?'Emotion':'Dramatic purpose'}>{Array.from(new Set(beats.map(b=>field==='tone'?b.emotional_tone:b.dramatic_purpose).filter(Boolean))).map(v=><option key={v} value={field+':'+v}>{v.slice(0,55)}</option>)}</optgroup>)}</select>
- <input aria-label="Filter connections" placeholder="Filter by relationship…" value={relation} onChange={e=>limit(e.target.value)}/>
- <button aria-label="Suggested links" aria-pressed={smart} onClick={()=>toggle(!smart)}>Suggested links {smart?'· '+guesses.length:''}</button>
- {smart&&<small>Dashed lines show name matches. Select one to keep it.</small>}
- {focusMode&&selected&&<><button disabled={depth===1} onClick={()=>step(depth-1)}>−</button>{depth} hops<button disabled={depth>=10} onClick={()=>step(depth+1)}>＋</button></>}
- </div><div className="map-perspectives"  aria-label="Creative map perspectives">{mapPerspectives.map((item) => <button key={item.id} className={`perspective-chip ${perspective === item.id ? 'chosen' : ''}`} onClick={() => { setPerspective(item.id); setFilter('all'); setFocusMode(false) }}>{item.label}</button>)}</div>
-      <div className="map-toolbar"><span className="map-count"><span className="save-dot" /> {filtered.length} {filtered.length === 1 ? 'thought' : 'thoughts'} in this landscape</span><div className="map-filters">{['all', ...categories].map((item) => <button key={item} className={`filter-chip ${filter === item ? 'chosen' : ''}`} onClick={() => setFilter(item)}>{item === 'all' ? 'Everything' : item}</button>)}</div>{searchOpen && <div className="map-search"><Search size={15} /><input autoFocus placeholder="Search your ideas…" value={query} onChange={(event) => setQuery(event.target.value)} /><button className="small-icon-button" onClick={() => { setSearchOpen(false); setQuery('') }} aria-label="Close search"><X size={15} /></button></div>}</div>
-      <div className="map-tools">
-        <button className="button subtle small" onClick={() => void autoArrange()} disabled={!filtered.length}><LayoutGrid size={13} /> Auto arrange</button>
-        <button className="button subtle small" onClick={undoLayout} disabled={!historyCursor} title="Undo the last node move or layout"><Undo2 size={13} /> Undo</button>
-        <button className="button subtle small" onClick={redoLayout} disabled={historyCursor >= history.length} title="Redo the last node move or layout"><Redo2 size={13} /> Redo</button>
-        <button className={`button subtle small ${focusMode ? 'selected-tool' : ''}`} onClick={() => setFocusMode((value) => !value)} disabled={!selected}><Focus size={13} /> {focusMode ? 'Exit focus' : 'Focus idea'}</button>
-        <span className="map-tools-spacer" />
-        <button className="button subtle small" onClick={() => downloadGraph('json')}><ArrowDownToLine size={13} /> Export data</button>
-        <button className="button subtle small" onClick={() => downloadGraph('svg')}><ArrowDownToLine size={13} /> Export image</button>
-        <button className="button subtle small" onClick={() => void toggleFullscreen()}>{fullScreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}{fullScreen ? 'Exit full screen' : 'Full screen'}</button>
-      </div>
-      <div className="map-workspace">
-        <div className="flow-area">
-          {filtered.length ? <ReactFlow<IdeaNode, Edge>
-            key={cameraKey} defaultViewport={camera||undefined}
-            onMoveEnd={(_,v)=>{if(!query&&!dimension&&!relation&&!focusMode&&filter==='all')localStorage.setItem(cameraKey,JSON.stringify(v))}}
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            onNodesChange={(changes) => setNodes((current) => applyNodeChanges(changes, current) as IdeaNode[])}
-            onEdgesChange={(changes) => setEdges((current) => applyEdgeChanges(changes, current))}
-            onConnect={(connection) => void connect(connection)}
-            onNodeClick={(_, node) => { setSelected(node.data.idea); setSelectedConnectionId('') }}
-            onEdgeClick={(_, edge) => { if(edge.id.startsWith('guess:')){
- if(window.confirm('Save this suggested mention as a connection?')) void api.createConnection(token,memory.project.id,edge.source,edge.target,'mentions').then(()=>onRefresh()).catch(e=>onError(String(e)))
- return
- } setSelected(null); setSelectedConnectionId(edge.id); setConnectionLabel(String(edge.label ?? 'related')) }}
-            onNodeDragStart={() => { dragStartRef.current = positionSnapshot(nodes) }}
-            onNodeDragStop={(event, node) => void dragStop(event, node)}
-            fitView={!camera}
-            fitViewOptions={{ padding: 0.3 }}
-            minZoom={0.25}
-            maxZoom={1.6}
-            proOptions={{ hideAttribution: true }}
-          ><Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#dcd5c9" /><MiniMap pannable zoomable nodeColor={(node) => categoryColors[(node.data as IdeaNodeData).idea.category.toLowerCase()] === 'lavender' ? '#d9d2ec' : '#ded4c5'} /><Controls /></ReactFlow> : <div className="map-empty"><div className="empty-orbit">✧</div><h3>A landscape before the story</h3><p>Your ideas will appear here. Add a thought from the studio overview, then connect it to anything that resonates.</p></div>}
-          <div className="map-hint"><span className="hint-dot" /> Drag to rearrange <span>·</span> Drag from a node edge to make a connection</div>
-        </div>
-        <aside className={`idea-inspector ${selected || selectedConnection ? 'open' : ''}`}>
-          {selectedConnection ? <><div className="inspector-top"><span className="inspector-category pearl">RELATIONSHIP</span><button className="icon-button" onClick={() => setSelectedConnectionId('')} aria-label="Close relationship details"><X size={17} /></button></div><h2>Edit connection</h2><form className="connection-edit-form" onSubmit={(event) => void saveConnectionLabel(event)}><label>Relationship label<input value={connectionLabel} onChange={(event) => setConnectionLabel(event.target.value)} maxLength={80} required /></label><div className="form-actions"><button className="button primary small" type="submit">Save label <Check size={13} /></button><button className="button subtle small" type="button" onClick={() => void deleteSelectedConnection()}>Remove connection</button></div></form></> : selected ? <><div className="inspector-top"><span className={`inspector-category ${categoryColors[selected.category.toLowerCase()] ?? 'pearl'}`}>{selected.category}</span><button className="icon-button" onClick={() => setSelected(null)} aria-label="Close idea details"><X size={17} /></button></div>{editing ? <><input className="inspector-title-input" value={editTitle} onChange={(event) => setEditTitle(event.target.value)} /><select className="inspector-description-input" value={editCategory} onChange={(event) => setEditCategory(event.target.value)}><option value="thought">Thought</option><option value="character">Character</option><option value="scene">Scene</option><option value="dialogue">Dialogue</option><option value="theme">Theme</option><option value="location">Location</option><option value="visual inspiration">Visual inspiration</option></select><select className="inspector-description-input" value={editStatus} onChange={(event) => setEditStatus(event.target.value)}><option value="active">In progress</option><option value="unexplored">Unexplored</option><option value="unfinished">Unfinished</option><option value="complete">Resolved</option></select><textarea className="inspector-description-input" value={editDescription} onChange={(event) => setEditDescription(event.target.value)} rows={7} /><button className="button primary small" onClick={() => void saveIdea()}>Save edits <Check size={14} /></button></> : <><h2>{selected.title}</h2><p className="inspector-description">{selected.description || 'No description yet. Give this thought a little more room.'}</p><div className="idea-edit-actions"><button className="text-button edit-idea" onClick={() => { setEditTitle(selected.title); setEditDescription(selected.description); setEditCategory(selected.category); setEditStatus(selected.status ?? 'active'); setEditing(true) }}>Edit this idea <span>↗</span></button><button className="text-button danger-text" onClick={() => void deleteSelectedIdea()}>Delete idea</button></div></>}<div className="inspector-divider" /><div className="eyebrow">ORIGIN</div><div className="origin-row"><span className="origin-mark">{selected.origin === 'ai' ? <Sparkles size={14} /> : selected.origin === 'transcript' ? <Mic size={14} /> : <Lightbulb size={14} />}</span><span><strong>{selected.origin === 'ai' ? 'AI suggestion' : selected.origin === 'transcript' ? 'Your spoken idea' : 'Your idea'}</strong><small>Added {new Date(selected.created_at).toLocaleDateString()}</small></span></div>{selected.source_recording_id && <div className="source-card"><div className="source-card-heading"><Headphones size={14} /> ORIGINAL RECORDING</div>{recordingUrl && <audio controls src={recordingUrl} />}{memory.recordings.find((item) => item.id === selected.source_recording_id)?.transcript && <p className="source-transcript">{memory.recordings.find((item) => item.id === selected.source_recording_id)?.transcript}</p>}</div>}<div className="related-section"><div className="eyebrow">CONNECTED THOUGHTS <span>{related.length.toString().padStart(2, '0')}</span></div>{related.length ? related.map((idea) => <button className="related-item" key={idea.id} onClick={() => setSelected(idea)}><span className="related-dot" />{idea.title}<span>↗</span></button>) : <p className="related-empty">Connect this thought to another on the map.</p>}</div></> : <div className="inspector-placeholder"><div className="inspector-placeholder-icon"><Lightbulb size={19} /></div><strong>A thought, up close</strong><p>Select an idea on the map to see its details, source, and connections.</p><div className="inspector-mini-stat"><span>{memory.ideas.length.toString().padStart(2, '0')}</span> thoughts remembered</div></div>}
-        </aside>
-      </div>
-      {showAddIdea && <Modal title="Add a thought to the map" onClose={() => setShowAddIdea(false)}><form className="modal-form" onSubmit={(event) => void addIdea(event)}><label>Idea title<input autoFocus value={newTitle} onChange={(event) => setNewTitle(event.target.value)} placeholder="What did you notice?" required /></label><label>Category<select value={newCategory} onChange={(event) => setNewCategory(event.target.value)}><option value="thought">Thought</option><option value="character">Character</option><option value="scene">Scene</option><option value="dialogue">Dialogue</option><option value="theme">Theme</option><option value="location">Location</option></select></label><label>Description<textarea value={newDescription} onChange={(event) => setNewDescription(event.target.value)} rows={4} placeholder="Add the details you want this idea to remember." /></label><div className="form-actions"><button type="button" className="button subtle small" onClick={() => setShowAddIdea(false)}>Cancel</button><button className="button primary small" type="submit">Save idea <Check size={14} /></button></div></form></Modal>}
+   <div className={'map-page u-page '+(fullScreen?'fullscreen':'')} ref={mapRef}>
+    <header className="workspace-heading u-header">
+     <div><h1>Creative <em>universe.</em></h1>
+     <p>Select a card to explore its links. Drag cards to arrange your map.</p></div>
+     <div className="u-actions"><MapHelp/><button className="button primary" onClick={()=>startAdd()}><Plus size={16}/>Add an idea</button></div>
+    </header>
+    <div className="u-tools">
+     <div className="u-modes">
+      <button aria-pressed={!list} onClick={()=>setList(false)}><Network size={15}/> Map</button>
+      <button aria-pressed={list} onClick={()=>{setList(true);linker.cancel();closeDetail()}}><List size={15}/> List</button>
+     </div>
+     <label className="u-search"><Search size={16}/><input aria-label="Search map" placeholder="Find an idea…" value={query} onChange={e=>setQuery(e.target.value)}/>{query&&<button aria-label="Clear search" onClick={()=>setQuery('')}><X size={15}/></button>}</label>
+     <button aria-expanded={filters} onClick={()=>showFilters(!filters)}><SlidersHorizontal size={15}/> Filters{filterCount?' · '+filterCount:''}</button>
+     {memory.ideas.length>1&&<button className="u-link" aria-pressed={picking} onClick={picking?linker.cancel:startLink}><Link2 size={16}/>Connect</button>}
+     <div className="u-end">
+     {!list&&<>
+      <button disabled={!filtered.length||perspective==='timeline'} onClick={()=>void autoArrange()} title="Arrange by category"><LayoutGrid size={15}/>Arrange</button>
+      <button onClick={fit} disabled={!filtered.length} title="Fit all visible cards"><Scan size={16}/>Fit</button>
+      <button aria-label="Undo layout change" title="Undo move" disabled={!historyCursor} onClick={undoLayout}><Undo2 size={16}/></button>
+      <button aria-label="Redo layout change" title="Redo move" disabled={historyCursor>=history.length} onClick={redoLayout}><Redo2 size={16}/></button></>}
+      <button aria-label="Export map" title="Export map" disabled={!filtered.length} onClick={()=>openExport(true)}><ArrowDownToLine size={16}/></button>
+      <button aria-label={fullScreen?'Exit full screen':'Full screen'} title="Full screen" onClick={()=>void toggleFullscreen()}>{fullScreen?<Minimize2 size={16}/>:<Maximize2 size={16}/>}</button>
+     </div>
+    </div>
+    {filters&&<div className="u-filters">
+      <label>View<select value={perspective} onChange={e=>{setPerspective(e.target.value as MapPerspective);setFilter('all');setFocusMode(false)}}>{mapPerspectives.map(item=><option key={item.id} value={item.id}>{item.id==='universe'?'All ideas':item.label}</option>)}</select></label>
+      <label>Category<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All categories</option>{categories.map(c=><option key={c} value={c}>{c}</option>)}</select></label>
+      <label>Scene filters<select value={dimension} onChange={e=>dimensionSet(e.target.value)}><option value="">All tones and purposes</option>{['tone','purpose'].map(field=><optgroup key={field} label={field==='tone'?'Emotion':'Dramatic purpose'}>{Array.from(new Set(beats.map(b=>field==='tone'?b.emotional_tone:b.dramatic_purpose).filter(Boolean))).map(v=><option key={v} value={field+':'+v}>{v.slice(0,55)}</option>)}</optgroup>)}</select></label>
+      <label>Connection label<input aria-label="Filter connections" placeholder="Any relationship" value={relation} onChange={e=>limit(e.target.value)}/></label>
+      <button onClick={clear}>Clear filters</button>
+    </div>}
+    {linker.banner}
+    {!picking&&<div className="u-key">
+     <span>{filtered.length} of {memory.ideas.length} ideas</span>
+     {hasFilters&&<button onClick={clear}><X size={13}/>Clear filters</button>}
+     {focusMode&&selected&&<label>Links from {selected.title} <select value={depth} onChange={e=>step(Number(e.target.value))}>{Array.from({length:10},(_,i)=><option key={i} value={i+1}>{i+1} {i?'steps':'step'}</option>)}</select></label>}
+     {perspective==='timeline'&&<small>Showing creation order</small>}
+     <button className="u-suggestions" aria-label="Suggested links" aria-pressed={smart} onClick={()=>toggle(!smart)}><span className="dash"/> Suggested links {smart?'on':'off'}</button>
+     {smart&&guesses.length>0&&<button onClick={()=>viewSuggestions(true)}>Review {guesses.length}<ArrowRight size={13}/></button>}
+    </div>}
+    <div className={'u-grid '+((selected||selectedConnection)&&!picking?'has-detail':'')}>
+     <div className={'u-sky '+(picking?'is-picking':'')}>
+      {!filtered.length?<GuideBlank filtered={!!memory.ideas.length} reset={clear} create={()=>startAdd()}/>:list?
+        <div className="u-list">{rows.map(i=><div key={i.id}>
+         <button onClick={()=>nodeOpen(i)} aria-pressed={selected?.id===i.id}><i className={'u-dot '+(categoryColors[i.category.toLowerCase()]||'pearl')}/><span><b>{i.title}</b><small>{i.category} · {counts.get(i.id)||0} links</small></span></button>
+         <button onClick={()=>visit(i)} title="Find on map" aria-label={'Locate '+i.title}><LocateFixed size={16}/></button>
+         {memory.ideas.length>1&&<button aria-label={'Connect '+i.title} onClick={()=>linker.open(i.id)}><Link2 size={16}/></button>}
+        </div>)}</div>:
+       <ReactFlow<IdeaNode,Edge> key={cameraKey} defaultViewport={camera||undefined}
+         onInit={instance=>{flow.current=instance}}
+         onMoveEnd={(_,v)=>{if(!query&&!dimension&&!relation&&!focusMode&&filter==='all')localStorage.setItem(cameraKey,JSON.stringify(v))}}
+         nodes={nodes} edges={edges} nodeTypes={nodeTypes}
+         onNodesChange={changes=>setNodes(current=>applyNodeChanges(changes,current) as IdeaNode[])}
+         onEdgesChange={changes=>setEdges(current=>applyEdgeChanges(changes,current))}
+         onConnect={e=>linker.open(e.source,e.target)}
+         onPaneClick={()=>{if(!picking&&!editing)closeDetail()}}
+         onDoubleClick={e=>{if((e.target as Element).classList.contains('react-flow__pane')&&!picking)startAdd(perspective==='timeline'?undefined:flow.current?.screenToFlowPosition({x:e.clientX,y:e.clientY}))}}
+         onEdgeClick={(_,edge)=>edge.id.startsWith('guess:')?linker.open(edge.source,edge.target,'mentions'):openLink(edge.id,String(edge.label||'Related'))}
+         onNodeDragStart={()=>{dragStartRef.current=positionSnapshot(nodes)}} onNodeDragStop={(event,n)=>void dragStop(event,n)}
+         nodesDraggable={perspective!=='timeline'&&!picking} zoomOnDoubleClick={false} deleteKeyCode={null}
+         fitView={!camera||hasFilters} fitViewOptions={{padding:.13,maxZoom:1.07}} minZoom={.12} maxZoom={2.2}
+         proOptions={{hideAttribution:true}}>
+         <Background variant={BackgroundVariant.Dots} gap={21} size={1.2} color="var(--u-grid)"/>
+         {filtered.length>7&&<MiniMap pannable zoomable nodeColor="var(--accent)"/>}
+         <Controls showInteractive={false}/>
+       </ReactFlow>}
+     </div>
+     {picking?<aside className="u-pane u-directory"><div className="u-caption">Choose {linker.picking?'another idea':'an idea'}</div>{showIndex(rows.filter(i=>i.id!==linker.picking))}</aside>:
+     <aside className={`u-pane ${selected || selectedConnection ? 'open' : ''}`}>
+          {selectedConnection ? <><div className="inspector-top"><span className="inspector-category pearl">RELATIONSHIP</span><button className="icon-button" onClick={() => setSelectedConnectionId('')} aria-label="Close relationship details"><X size={17} /></button></div><h2>Edit connection</h2><p>{titleOf(selectedConnection.source_id)} → {titleOf(selectedConnection.target_id)}</p><form className="connection-edit-form" onSubmit={(event) => void saveConnectionLabel(event)}><label>Relationship label<input value={connectionLabel} onChange={(event) => setConnectionLabel(event.target.value)} maxLength={80} required /></label><div className="form-actions"><button className="button primary small" type="submit">Save label <Check size={13} /></button><button className="button subtle small" type="button" onClick={() => void deleteSelectedConnection()}><Unlink size={14}/>Remove connection</button></div></form></> : selected ? <><div className="inspector-top"><span className={`inspector-category ${categoryColors[selected.category.toLowerCase()] ?? 'pearl'}`}>{selected.category}</span><button className="icon-button" onClick={closeDetail} aria-label="Close idea details"><X size={17} /></button></div>{editing ? <><input className="inspector-title-input" aria-label="Idea title" value={editTitle} maxLength={200} onChange={(event) => setEditTitle(event.target.value)} /><select className="inspector-description-input" aria-label="Category" value={editCategory} onChange={(event) => setEditCategory(event.target.value)}><option value="thought">Thought</option><option value="character">Character</option><option value="scene">Scene</option><option value="dialogue">Dialogue</option><option value="theme">Theme</option><option value="location">Location</option><option value="visual inspiration">Visual inspiration</option></select><select className="inspector-description-input" aria-label="Idea status" value={editStatus} onChange={(event) => setEditStatus(event.target.value)}><option value="active">In progress</option><option value="unexplored">Unexplored</option><option value="unfinished">Unfinished</option><option value="complete">Resolved</option></select><textarea className="inspector-description-input" aria-label="Description" value={editDescription} maxLength={10000} onChange={(event) => setEditDescription(event.target.value)} rows={7} /><button className="button subtle small" onClick={()=>setEditing(false)}>Cancel</button><button disabled={!editTitle.trim()} className="button primary small" onClick={() => void saveIdea()}>Save edits <Check size={14} /></button></> : <><h2>{selected.title}</h2><div className="u-inline"><button className="u-main" onClick={()=>memory.ideas.length<2?startAdd():startLink()}><Link2 size={14}/>{memory.ideas.length<2?'Add another idea':'Connect to…'}</button>
+<button aria-pressed={focusMode} onClick={()=>{setList(false);setFocusMode(v=>!v)}}><Focus size={14}/>{focusMode?'Exit focus':'Focus idea'}</button></div><p className="inspector-description">{selected.description || 'Add a description with Edit this idea.'}</p><div className="idea-edit-actions"><button className="text-button edit-idea" onClick={() => { setEditTitle(selected.title); setEditDescription(selected.description); setEditCategory(selected.category); setEditStatus(selected.status ?? 'active'); setEditing(true) }}><Pencil size={14}/> Edit this idea</button><button className="text-button danger-text" onClick={() => void deleteSelectedIdea()}>Delete idea</button></div></>}<div className="inspector-divider" /><div className="eyebrow">ORIGIN</div><div className="origin-row"><span className="origin-mark">{selected.origin === 'ai' ? <Sparkles size={14} /> : selected.origin === 'transcript' ? <Mic size={14} /> : <Lightbulb size={14} />}</span><span><strong>{selected.origin === 'ai' ? 'AI suggestion' : selected.origin === 'transcript' ? 'Your spoken idea' : 'Your idea'}</strong><small>Added {new Date(selected.created_at).toLocaleDateString()}</small></span></div>{selected.source_recording_id && <div className="source-card"><div className="source-card-heading"><Headphones size={14} /> ORIGINAL RECORDING</div>{recordingUrl && <audio controls src={recordingUrl} />}{memory.recordings.find((item) => item.id === selected.source_recording_id)?.transcript && <p className="source-transcript">{memory.recordings.find((item) => item.id === selected.source_recording_id)?.transcript}</p>}</div>}<div className="related-section"><div className="eyebrow">CONNECTED THOUGHTS <span>{related.length.toString().padStart(2, '0')}</span></div>{related.length ? memory.connections.filter(c=>[c.source_id,c.target_id].includes(selected.id)).map(c=>{
+ const id=c.source_id===selected.id?c.target_id:c.source_id
+ const idea=memory.ideas.find(i=>i.id===id)
+ return idea&&<div className="u-bond" key={c.id}><button onClick={()=>visit(idea)}>{idea.title}<ArrowRight size={14}/></button><button title="Edit this link" onClick={()=>openLink(c.id,c.label)}>{c.label} <Pencil size={12}/></button></div>
+}) : <p className="related-empty">Choose Connect to… and select another idea.</p>}</div></>
+      : <><div className="u-caption"><span>{list?'Explore':'Find on map'}</span><small>{filtered.length}</small></div>
+         {filtered.length>0?<><p>Choose an idea to see its details and connections.</p>{showIndex(rows)}</>:<p>{memory.ideas.length?'Clear the filters to see your full map.':'Your saved ideas and their links will appear here.'}</p>}</>}
+       </aside>}
+    </div>
+    {suggestions&&<Sheet title="Suggested links" close={()=>viewSuggestions(false)}><p>PEARL found these names in your project. Choose a pair to review the label before saving.</p>
+     <div className="u-review">{guesses.map(c=><button key={c.id} onClick={()=>{viewSuggestions(false);linker.open(c.source_id,c.target_id,'mentions')}}><span>{titleOf(c.source_id)}</span><ArrowRight size={15}/><span>{titleOf(c.target_id)}</span></button>)}</div></Sheet>}
+    {exportOpen&&<Sheet title="Export visible ideas" close={()=>openExport(false)}><div className="u-inline"><button onClick={()=>downloadGraph('svg')}>Export image · SVG</button><button onClick={()=>downloadGraph('json')}>Export data · JSON</button></div></Sheet>}
+    {linker.dialog}
+      {showAddIdea && <Modal title="Add an idea" onClose={() => setShowAddIdea(false)}><form className="modal-form" onSubmit={(event) => void addIdea(event)}><label>Idea title<input autoFocus maxLength={200} value={newTitle} onChange={(event) => setNewTitle(event.target.value)} placeholder="What did you notice?" required /></label><label>Category<select value={newCategory} onChange={(event) => setNewCategory(event.target.value)}><option value="thought">Thought</option><option value="character">Character</option><option value="scene">Scene</option><option value="dialogue">Dialogue</option><option value="theme">Theme</option><option value="location">Location</option><option value="visual inspiration">Visual inspiration</option>{!["thought","character","scene","dialogue","theme","location","visual inspiration"].includes(newCategory)&&<option value={newCategory}>{newCategory}</option>}</select></label><label>Description<textarea maxLength={10000} value={newDescription} onChange={(event) => setNewDescription(event.target.value)} rows={4} placeholder="Add the details you want this idea to remember." /></label><div className="form-actions"><button type="button" className="button subtle small" onClick={() => setShowAddIdea(false)}>Cancel</button><button className="button primary small" disabled={saving} type="submit">Save idea <Check size={14} /></button></div></form></Modal>}
     </div>
   )
 }

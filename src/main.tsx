@@ -12,3 +12,5 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 import './studio.css'
 import './atelier.css'
 import './lilac.css'
+import './fuchsia.css'
+import './universe.css'

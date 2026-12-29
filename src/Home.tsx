@@ -54,7 +54,7 @@ export function ProjectStyle({ name }: { name: string }) {
               <input name="icon" defaultValue={badge?.title || name[0]} maxLength={3} />
             </label>
             <label>
-              Accent <input type="color" name="colour" defaultValue={badge?.color || '#bc9beb'} />
+              Accent <input type="color" name="colour" defaultValue={badge?.color || getComputedStyle(document.documentElement).getPropertyValue('--project-default').trim() || '#bc9beb'} />
             </label>
             <small>
               {palette.length ? 'Sampled from your cover' : 'Upload a cover to sample your own palette'}
@@ -105,7 +105,7 @@ export function Portals({
           sum + [0.2126, 0.7152, 0.0722][i] * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4),
         0,
       )
-    style?.setProperty('--identity', accent)
+    style?.setProperty('--identity', pieces.some(p=>p.kind==='badge')?accent:'var(--project-default,#c9a7ff)')
     style?.setProperty('--identity-text', luminance > 0.179 ? '#070410' : '#ffffff')
   }, [pieces])
   return (

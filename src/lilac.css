@@ -1,4 +1,4 @@
-/* Amethyst is the default. Keep the existing palettes and a light variant. */
+/* Shared purple palette rules. Fuchsia colour overrides load after these. */
 :root {
   --purple: #c7a6fd;
   --violet: #9874dc;
@@ -16,7 +16,7 @@
     );
   --display: 'Playfair Display', Georgia, serif;
 }
-:root[data-mood='lilac'] {
+:root:is([data-mood='lilac'],[data-mood='fuchsia']) {
   --forest: #261e38;
   --deep: #171220;
   --seal: #7550a4;
@@ -33,7 +33,7 @@
   --accent: #76489f;
   --accent-dark: #4c3168;
 }
-:root[data-theme='dark'][data-mood='lilac'] {
+:root[data-theme='dark']:is([data-mood='lilac'],[data-mood='fuchsia']) {
   --paper: #110f19;
   --panel: #1b1728;
   --panel-strong: #241e32;
@@ -80,32 +80,32 @@ button:disabled {
   scrollbar-color: var(--line-strong) transparent;
   scrollbar-width: thin;
 }
-html[data-mood='lilac'] .sidebar {
+html:is([data-mood='lilac'],[data-mood='fuchsia']) .sidebar {
   background:
     radial-gradient(ellipse 180% 44% at 0% 0%, #322347, transparent),
     linear-gradient(165deg, #1d172b, #15111f 80%);
   --muted: #bdafcd;
   --line-strong: #574368;
 }
-html[data-mood='lilac'] .sidebar :is(.nav-item, .story-item, .profile-row, .brand-name, .project-switcher) {
+html:is([data-mood='lilac'],[data-mood='fuchsia']) .sidebar :is(.nav-item, .story-item, .profile-row, .brand-name, .project-switcher) {
   color: #e1d9ee;
 }
-html[data-mood='lilac'] .sidebar :is(.nav-label, .brand-name span, .nav-count, .switcher-copy small) {
+html:is([data-mood='lilac'],[data-mood='fuchsia']) .sidebar :is(.nav-label, .brand-name span, .nav-count, .switcher-copy small) {
   color: #b4a1cf;
 }
-html[data-mood='lilac'] .sidebar .nav-item.active {
+html:is([data-mood='lilac'],[data-mood='fuchsia']) .sidebar .nav-item.active {
   color: #f5eaff;
   background: linear-gradient(90deg, #72469d92, #64467a57);
   box-shadow: inset 0 0 0 1px #bc8af53a;
 }
-html[data-mood='lilac'] .sidebar .nav-item.active svg {
+html:is([data-mood='lilac'],[data-mood='fuchsia']) .sidebar .nav-item.active svg {
   color: #e0bbff;
 }
-html[data-mood='lilac'] .sidebar :is(.profile-avatar, .project-avatar, .story-avatar) {
+html:is([data-mood='lilac'],[data-mood='fuchsia']) .sidebar :is(.profile-avatar, .project-avatar, .story-avatar) {
   color: #2c1e39;
   background: #d3b5f5;
 }
-html[data-mood='lilac'] :is(.main-content, .loading-screen) {
+html:is([data-mood='lilac'],[data-mood='fuchsia']) :is(.main-content, .loading-screen) {
   background: radial-gradient(ellipse 84% 52% at 62% -12%, #966bd32b, transparent), var(--paper);
 }
 :root[data-theme] .main-content .topbar {
@@ -123,7 +123,7 @@ html[data-mood='lilac'] :is(.main-content, .loading-screen) {
 .login-shell .login-card em {
   color: var(--accent);
 }
-[data-mood='lilac']
+:is([data-mood='lilac'],[data-mood='fuchsia'])
   :is(
     .button.primary,
     .record-button,
@@ -139,16 +139,16 @@ html[data-mood='lilac'] :is(.main-content, .loading-screen) {
   border: 0;
   font-weight: 600;
 }
-[data-mood='lilac'] :is(.button.primary, .record-button):hover {
+:is([data-mood='lilac'],[data-mood='fuchsia']) :is(.button.primary, .record-button):hover {
   filter: brightness(1.09);
 }
-[data-mood='lilac'] .write-now {
+:is([data-mood='lilac'],[data-mood='fuchsia']) .write-now {
   background: #150e2455;
   border: 1px solid #fff4;
   color: white;
   backdrop-filter: blur(12px);
 }
-:root[data-mood='lilac'] .sidebar .brand-mark,
+:root:is([data-mood='lilac'],[data-mood='fuchsia']) .sidebar .brand-mark,
 :root .login-card .brand-mark {
   background: var(--pearl-light);
   box-shadow:
@@ -185,10 +185,10 @@ html[data-mood='lilac'] :is(.main-content, .loading-screen) {
   color: #ffb4bc;
   font-size: 13px;
 }
-[data-mood='lilac'] .story-feature .project-cover-fallback {
+:is([data-mood='lilac'],[data-mood='fuchsia']) .story-feature .project-cover-fallback {
   filter: hue-rotate(256deg) saturate(0.83);
 }
-[data-mood='lilac'] .story-feature .story-cover:after {
+:is([data-mood='lilac'],[data-mood='fuchsia']) .story-feature .story-cover:after {
   background:
     linear-gradient(90deg, #100d1ef2, #170e2894 44%, #20183509 82%),
     linear-gradient(0deg, #140d22a1, transparent 58%);
@@ -251,11 +251,11 @@ html[data-mood='lilac'] :is(.main-content, .loading-screen) {
 .story-feature .story-meta {
   color: #fff;
 }
-[data-mood='lilac'] .app-shell .capture-panel {
+:is([data-mood='lilac'],[data-mood='fuchsia']) .app-shell .capture-panel {
   background: linear-gradient(125deg, #a16ff314, transparent), var(--panel);
   border-color: var(--line);
 }
-[data-mood='lilac'] :is(.capture-icon, .recent-symbol, .tool-icon, .shortcut-icon, .welcome-orb) {
+:is([data-mood='lilac'],[data-mood='fuchsia']) :is(.capture-icon, .recent-symbol, .tool-icon, .shortcut-icon, .welcome-orb) {
   background: var(--lavender);
   color: var(--accent);
 }

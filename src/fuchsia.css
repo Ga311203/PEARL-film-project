@@ -1,0 +1,142 @@
+/* Only the default palette changes. Project colours and uploaded covers win. */
+:root[data-mood='fuchsia'] {
+  --forest: #351735;
+  --deep: #210e27;
+  --seal: #862287;
+  --mist: #f5dcfb;
+  --paper: #f8f0fa;
+  --panel: #fdf8ff;
+  --panel-strong: #fffcff;
+  --line: #ead7eb;
+  --line-strong: #cfadd3;
+  --ink: #351538;
+  --muted: #715275;
+  --faint: #7d5d80;
+  --purple: #ed89fa;
+  --violet: #c345d5;
+  --night: #160e1b;
+  --focus: #bc2cc8;
+  --accent: #942894;
+  --accent-dark: #651a70;
+  --lavender: #f5dbfb;
+  --pearl: #f4e3f7;
+  --project-default: #f09df7;
+  --pearl-light:
+    radial-gradient(ellipse at 29% 21%, #fff 0%, #fff9ff 4%, transparent 23%),
+    radial-gradient(
+      ellipse at 38% 30%,
+      #ffe4ff 0%,
+      #f096f4 36%,
+      #be39c6 56%,
+      #7d318c 69%,
+      #f4baff 85%,
+      #ffebfc
+    );
+}
+:root[data-theme='dark'][data-mood='fuchsia'] {
+  --paper: #150e19;
+  --panel: #211526;
+  --panel-strong: #2c1c32;
+  --ink: #fcf1fb;
+  --muted: #d0bad6;
+  --faint: #b5a0bc;
+  --line: #ffd7ff1c;
+  --line-strong: #644269;
+  --accent: #f292f6;
+  --accent-dark: #f6b6ff;
+  --lavender: #512655;
+  --pearl: #3e2444;
+  --pearl-sheen: linear-gradient(145deg, #623162, #361b3b 66%, #5f285d);
+  --shadow: 0 12px 46px #0f02194a;
+  --focus: #fd9bff;
+}
+html[data-mood='fuchsia'] .sidebar {
+  background:
+    radial-gradient(ellipse 180% 44% at 0% 0%, #491e49, transparent),
+    linear-gradient(165deg, #26162c, #1c1020 80%);
+  --muted: #d3b4d7;
+  --line-strong: #70436d;
+}
+html[data-mood='fuchsia'] .sidebar .nav-item.active {
+  background: linear-gradient(95deg, #c539c966, #91319330);
+  box-shadow: inset 0 0 0 1px #ff96fe45;
+}
+html[data-mood='fuchsia'] .sidebar .nav-item.active svg {
+  color: #ffaaff;
+}
+html[data-mood='fuchsia'] .sidebar :is(.profile-avatar, .project-avatar, .story-avatar) {
+  background: #f7b3fa;
+  color: #421342;
+}
+html[data-mood='fuchsia'] :is(.main-content, .loading-screen) {
+  background: radial-gradient(ellipse 85% 50% at 63% -12%, #de37ce28, transparent), var(--paper);
+}
+:root[data-mood='fuchsia']
+  :is(
+    .button.primary,
+    .record-button,
+    .studio-tools > button:first-child,
+    .studio-tools .button.primary,
+    .send-button,
+    .app-shell .button.primary:hover,
+    .record-button:hover
+  ) {
+  color: #310d34;
+  background: linear-gradient(115deg, #fac0fa, #ec83f4);
+  box-shadow: 0 3px 20px #db40e326;
+}
+[data-mood='fuchsia'] .story-feature .project-cover-fallback {
+  filter: hue-rotate(286deg) saturate(0.91);
+}
+[data-mood='fuchsia'] .story-feature .story-cover:after {
+  background:
+    linear-gradient(90deg, #1d0c20ef, #28102a85 44%, #32133909 82%),
+    linear-gradient(0deg, #200d22aa, transparent 58%);
+}
+:root[data-mood='fuchsia'] .login-shell {
+  background:
+    linear-gradient(100deg, #1e0e21f5, #431349a1 44%, #7c1a721a),
+    url(/dusk.webp) center/cover;
+}
+:root[data-mood='fuchsia'] .login-card {
+  background: linear-gradient(140deg, #3b1f3ce0, #1d1020e8);
+  --accent: #f4a8f8;
+  --panel-strong: #321e39;
+}
+[data-mood='fuchsia'] :is(.orb, .assistant-gem) {
+  background: #522258bd;
+  box-shadow:
+    0 0 0 4px #ff99ff1a,
+    0 3px 28px #ec54ea50;
+  border-color: #f8aff57a;
+}
+[data-mood='fuchsia'] .orb:hover {
+  box-shadow:
+    0 0 0 7px #f884ff38,
+    0 4px 55px #ec44ec99;
+}
+[data-mood='fuchsia'] .open-tabs div:has([aria-current]),
+[data-mood='fuchsia'] .open-tabs .current {
+  background: var(--pearl);
+  color: var(--accent);
+}
+[data-mood='fuchsia'] .web-art {
+  background: radial-gradient(ellipse at 52% 85%, #ab54ac, #451b4b 70%, #2d1737);
+}
+[data-mood='fuchsia'] .web-art i {
+  background: radial-gradient(ellipse at 28% 14%, #ba79bd, #783679 70%, #4b2359);
+}
+[data-mood='fuchsia'] .studio-ui button[aria-pressed='true'] {
+  background: var(--accent-dark);
+  border-color: var(--accent);
+  color: var(--panel);
+}
+[data-mood='fuchsia'] .react-flow {
+  --xy-minimap-node-background-color: var(--accent);
+}
+html[data-theme='dark'][data-mood='fuchsia'] .react-flow__edge-textbg {
+  fill: #4a254d;
+}
+html[data-theme='dark'][data-mood='fuchsia'] .react-flow__edge-text {
+  fill: #fff0ff;
+}
