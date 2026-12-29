@@ -1,4 +1,7 @@
-import {Tools,WriterShelf,usePlace,suggest} from './StudioTools'
+import {Studio,Bin,drag} from './Workspace'
+import {Portals,ProjectStyle,LiveTimeline} from './Home'
+import {Writer,sceneText} from './Writer'
+import {Tools,usePlace,suggest} from './StudioTools'
 import {
   LogOut, Activity, ArrowDownToLine, AudioLines, BookOpen, Check, ChevronDown, CircleHelp,
   Clapperboard, Columns3, FileText, Film, Focus, Headphones, Images, LayoutGrid, Lightbulb, Link2, LoaderCircle, LockKeyhole,
@@ -12,13 +15,14 @@ import {
 } from '@xyflow/react'
 import { lazy,Suspense,useLayoutEffect,useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, api, type DocumentVersion, type GlobalMemory, type Idea, type InboxItem, type Memory, type Project, type Recording, type SearchResults, type Settings, type TimelineEvent, type VisualReference } from './api'
+const FilmLab=lazy(()=>import('./Visual').then(m=>({default:m.FilmLab})))
 const CharacterUniverse=lazy(()=>import('./workspaces').then(m=>({default:m.CharacterUniverse})))
 const StoryCorkboard=lazy(()=>import('./workspaces').then(m=>({default:m.StoryCorkboard})))
 const VisualInspiration=lazy(()=>import('./workspaces').then(m=>({default:m.VisualInspiration})))
 const VoiceArchive=lazy(()=>import('./workspaces').then(m=>({default:m.VoiceArchive})))
-import { ProductionPage } from './pages'
+const ProductionPage=lazy(()=>import('./pages').then(m=>({default:m.ProductionPage})))
 
-type View = 'home' | 'projects' | 'map' | 'partner' | 'writing' | 'inbox' | 'global' | 'timeline' | 'voice' | 'characters' | 'corkboard' | 'inspiration' | 'locations' | 'cinematography' | 'storyboards'
+type View = 'lab' | 'home' | 'projects' | 'map' | 'partner' | 'writing' | 'inbox' | 'global' | 'timeline' | 'voice' | 'characters' | 'corkboard' | 'inspiration' | 'locations' | 'cinematography' | 'storyboards'
 type IdeaNodeData = { idea: Idea; onOpen: (idea: Idea) => void }
 type IdeaNode = Node<IdeaNodeData, 'idea'>
 type MapPerspective = 'universe' | 'characters' | 'narrative' | 'timeline' | 'themes' | 'locations' | 'visual' | 'unfinished'
@@ -108,7 +112,8 @@ function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem('pearl-session') ?? '')
   const [projects, setProjects] = useState<Project[]>([])
   const [projectId, setProjectId] = useState('')
-  const [memory, setMemory] = useState<Memory | null>(null)
+  const [loadedMemory, setMemory] = useState<Memory | null>(null)
+  const memory=loadedMemory?.project.id===projectId?loadedMemory:null
   const [settings, setSettings] = useState<Settings>({
     display_name: 'Andrea',
     greeting: 'Welcome back',
@@ -118,9 +123,33 @@ function App() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('pearl-theme') === 'dark')
+  useEffect(()=>{
+    if(!notice)return
+    const dismiss=window.setTimeout(()=>setNotice(''),6500)
+    return()=>window.clearTimeout(dismiss)
+  },[notice])
+  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('pearl-theme-v2') !== 'light')
+  const [tabs,putTabs]=useState<View[]>([])
+  const [bin,openBin]=useState(false)
+  const [motion,setMotion]=usePlace<string>('motion','auto')
+  const [sounds,setSounds]=usePlace<string>('sounds','off')
+  const sound=useRef<AudioContext>()
+  useEffect(()=>{document.documentElement.dataset.motion=motion},[motion])
+  useEffect(()=>{
+   if(sounds!=='on')return
+   function tick(e:MouseEvent){
+    if(!(e.target as Element).closest('button')||!window.AudioContext)return
+    const a=sound.current??=new AudioContext()
+    const o=a.createOscillator(),g=a.createGain()
+    o.frequency.value=560;g.gain.value=.025;g.gain.exponentialRampToValueAtTime(.0001,a.currentTime+.055)
+    o.connect(g);g.connect(a.destination);o.start();o.stop(a.currentTime+.06)
+   }
+   document.addEventListener('click',tick);return()=>document.removeEventListener('click',tick)
+  },[sounds])
+  useEffect(()=>{putTabs([]);openBin(false)},[projectId])
+  useEffect(()=>{if(view!=='home'&&view!=='projects')putTabs(t=>t.includes(view)?t:[...t.slice(-5),view])},[view,projectId])
   const [creating, setCreating] = useState(false)
-  const [mood,chooseMood]=usePlace<string>('mood','forest')
+  const [mood,chooseMood]=usePlace<string>('mood-v2','lilac')
   const [layout,arrange]=usePlace<string>('layout','cinema')
   useEffect(()=>{document.documentElement.dataset.mood=mood},[mood])
   useEffect(()=>{
@@ -215,7 +244,7 @@ function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = darkMode ? 'dark' : 'light'
-    localStorage.setItem('pearl-theme',document.documentElement.dataset.theme)
+    localStorage.setItem('pearl-theme-v2',document.documentElement.dataset.theme)
   }, [darkMode])
 
   useEffect(() => {
@@ -405,7 +434,7 @@ function App() {
   const project = projects.find((item) => item.id === projectId)
 
   return (
-    <div className="app-shell" data-layout={layout}>
+    <Studio key={projectId} project={projectId} token={token} refresh={refresh}><div className="app-shell" data-layout={layout}>
       <aside className={`sidebar ${menuOpen ? 'mobile-open' : ''} ${sidebarCollapsed && !menuOpen ? 'collapsed' : ''}`}>
         <div className="brand-row"><div className="brand-mark"><span>p</span></div><div className="brand-name">PEARL<span>STUDIO</span></div><button className="icon-button sidebar-collapse" onClick={() => setSidebarCollapsed((value) => !value)} aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}><Menu size={17} /></button><button className="icon-button mobile-close" onClick={() => setMenuOpen(false)} aria-label="Close menu"><X size={18} /></button></div>
         <button className="project-switcher" aria-label="Switch project" onClick={() => navigate('projects')}><div className="project-avatar">{project?.name.slice(0, 1) ?? 'P'}</div><span className="switcher-copy"><small>YOUR PROJECT</small><strong>{project?.name ?? 'Loading project'}</strong></span><ChevronDown size={15} /></button>
@@ -421,14 +450,16 @@ function App() {
           <NavButton active={view === 'corkboard'} icon={<Columns3 size={17} />} label="Story corkboard" onClick={() => navigate('corkboard')} />
           <NavButton active={view === 'timeline'} icon={<Activity size={17} />} label="Story timeline" onClick={() => navigate('timeline')} />
           <NavButton active={view === 'writing'} icon={<FileText size={17} />} label="Screenplay" onClick={() => navigate('writing')} count={memory?.documents.length} /></div>
-          {section('v','VISUAL DEVELOPMENT',['inspiration', 'locations', 'cinematography', 'storyboards'])}<div className="nav-children">
+          {section('v','VISUAL DEVELOPMENT',['lab','inspiration', 'locations', 'cinematography', 'storyboards'])}<div className="nav-children">
           <NavButton active={view === 'inspiration'} icon={<Images size={17} />} label="Inspiration board" onClick={() => navigate('inspiration')} />
           <NavButton active={view === 'locations'} icon={<MapPin size={17} />} label="Locations" onClick={() => navigate('locations')} />
           <NavButton active={view === 'cinematography'} icon={<Camera size={17} />} label="Cinematography" onClick={() => navigate('cinematography')} />
-          <NavButton active={view === 'storyboards'} icon={<Grid3x3 size={17} />} label="Storyboards" onClick={() => navigate('storyboards')} /></div>
+          <NavButton active={view === 'storyboards'} icon={<Grid3x3 size={17} />} label="Storyboards" onClick={() => navigate('storyboards')} />
+          <NavButton active={view==='lab'} icon={<Camera size={17}/>} label="Director’s desk" onClick={()=>navigate('lab')}/></div>
           {section('t','TOOLS',['partner', 'global'])}<div className="nav-children">
           <NavButton active={view === 'partner'} icon={<Sparkles size={17} />} label="AI creative partner" onClick={() => navigate('partner')} />
-          <NavButton active={view === 'global'} icon={<Lightbulb size={17} />} label="Global creative memory" onClick={() => navigate('global')} /></div>
+          <NavButton active={view === 'global'} icon={<Lightbulb size={17} />} label="Global creative memory" onClick={() => navigate('global')} />
+          {!!projectId&&<button className="nav-item bin-link" aria-label="Recently removed" onClick={()=>{openBin(true);setMenuOpen(false)}}><Undo2 size={17}/><span>Recently removed</span></button>}</div>
         </nav>
         <div className="nav-label project-label">YOUR PROJECTS <button className="small-icon-button" onClick={() => {navigate('home'); setCreating(true)}} aria-label="Create a project" ><Plus size={15} /></button></div>
         <div className="story-list">{projects.filter((item) => !item.archived_at).map((item) => <button key={item.id} className={`story-item ${item.id === projectId ? 'selected' : ''}`} onClick={() => selectProject(item.id)}><span className="story-dot" />{item.name}</button>)}</div>
@@ -440,13 +471,16 @@ function App() {
       {menuOpen && <button className="mobile-backdrop" onClick={() => setMenuOpen(false)} aria-label="Close navigation" />}
       <main className="main-content">
         <header className="topbar"><button className="icon-button mobile-menu" onClick={() => setMenuOpen(true)} aria-label="Open menu"><Menu size={19} /></button><div className="breadcrumbs"><span>Studio</span><span className="crumb-slash">/</span><strong>{viewTitles[view]}</strong></div><div className="topbar-actions">{memory && memory.project.id===projectId && <Tools key={projectId} memory={memory} token={token} refresh={refresh} view={view}/>}<button className="global-search-trigger" onClick={() => setGlobalSearchOpen(true)} aria-label="Search all creative work"><Search size={14} /><span>Search</span><kbd>⌘K</kbd></button><div className="save-status"><LockKeyhole size={12} /> Private workspace</div><button className="icon-button help-button" title="Help and setup" aria-label="Help and setup" onClick={() => setHelpOpen(true)}><CircleHelp size={18} /></button><button className="theme-toggle"  onClick={() => setDarkMode((value) => !value)} aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>{darkMode ? <Sun size={16} /> : <Moon size={16} />}</button><button className="topbar-avatar" onClick={() => setSettingsOpen(true)} aria-label="Open settings">{settings.display_name.slice(0, 1).toUpperCase()}</button></div></header>
+        {!!tabs.length&&view!=='home'&&<div className="open-tabs">{tabs.map(t=><div key={t} className={view===t?'chosen':''}><button onClick={()=>navigate(t)}>{viewTitles[t]}</button><button aria-label={'Close '+viewTitles[t]} onClick={()=>{const rest=tabs.filter(k=>k!==t);putTabs(rest);if(t===view)navigate(rest[rest.length-1]||'home')}}>×</button></div>)}</div>}
         <div key={projectId+':'+jump} className="page-scroll" data-view={view}>
           {error && <div className="global-alert" role="alert">{error}<button onClick={() => setError('')} aria-label="Dismiss error"><X size={15} /></button></div>}
           {notice && <div className="global-notice" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notice"><X size={15} /></button></div>}
           {!memory && projects.every((item) => Boolean(item.archived_at)) && (view === 'home' || view === 'projects') && <EmptyWorkspace archivedProjects={projects.filter((item) => item.archived_at)} onCreate={createProject} onRestore={restoreProject} onRestoreBackup={restoreProjectBackup} />}
           {!memory && (projects.some((item) => !item.archived_at) || ['home', 'projects', 'map', 'partner', 'writing', 'characters', 'corkboard', 'inspiration', 'timeline', 'locations', 'cinematography', 'storyboards'].includes(view)) && <div className="empty-loading"><LoaderCircle className="spin" /> Preparing your studio…</div>}
           {memory && (view === 'home' || view === 'projects') && <Dashboard newProjectOpen={creating} setNewProjectOpen={setCreating} project={memory.project} projects={projects} memory={memory} settings={settings} lastSession={lastSession} onResume={resumeLastSession} onNavigate={navigate} onSelectProject={selectProject} onNewProject={createProject} onUpdateProject={updateProject} onDuplicateProject={duplicateProject} onArchiveProject={archiveProject} onRestoreProject={restoreProject} onDeleteProject={deleteProject} onUploadCover={uploadProjectCover} onExportBackup={exportProjectBackup} onRestoreBackup={restoreProjectBackup} onRefresh={refresh} onNotice={setNotice} onError={setError} token={token} />}
+          {bin&&<Bin close={()=>{openBin(false);setJump(j=>j+1)}}/>}
           <Suspense fallback={<div className="empty-loading">Opening workspace…</div>}>
+          {memory&&view==='lab'&&<FilmLab memory={memory}/>}
           {memory && view === 'map' && <IdeaMap memory={memory} token={token} onRefresh={refresh} onError={setError} />}
           {memory && view === 'characters' && <CharacterUniverse memory={memory} token={token} onError={setError} onNotice={setNotice} />}
           {memory && view === 'corkboard' && <StoryCorkboard refreshProject={refresh} write={(id)=>{if(id)localStorage.setItem('pearl:doc'+projectId,id);navigate('writing')}} memory={memory} token={token} onError={setError} onNotice={setNotice} />}
@@ -456,7 +490,7 @@ function App() {
           {view === 'inbox' && <CreativeInbox token={token} projects={projects.filter((item) => !item.archived_at)} onError={setError} onNotice={setNotice} onCreateProject={createProjectFromInbox} />}
           {view === 'voice' && <VoiceArchive token={token} onError={setError} onSelectProject={selectProject} />}
           {view === 'global' && <GlobalMemoryPage token={token} />}
-          {memory && view === 'timeline' && <TimelinePage token={token} project={memory.project} />}
+          {memory&&view==='timeline'&&<><LiveTimeline focus={id=>{sessionStorage.setItem('pearl-edit-scene',id);navigate('corkboard')}}/><TimelinePage token={token} project={memory.project}/></>}
           {memory && view === 'partner' && <CreativePartner memory={memory} token={token} onRefresh={refresh} onError={setError} />}
           {memory && view === 'writing' && <Screenwriting memory={memory} token={token} onRefresh={refresh} onError={setError} />}
           </Suspense>
@@ -464,13 +498,13 @@ function App() {
       </main>
       {helpOpen && <Modal title="A few notes for your studio" onClose={() => setHelpOpen(false)}><div className="help-content"><p>Your ideas, audio and drafts are stored in the private SQLite workspace on the server. They are not sent to an AI service unless you request transcription, chat, or a generated draft.</p><p>To enable those AI features, add <code>OPENAI_API_KEY</code> to the server's environment and restart the backend. See <a href="https://github.com/Ga311203/PEARL-film-project#local-setup" target="_blank" rel="noreferrer">the setup guide</a>.</p><p>Ideas marked as AI suggestions are kept separate from your original contributions. Edit a generated screenplay and save it to create a user-owned revision.</p></div></Modal>}
       {globalSearchOpen && <GlobalSearchModal token={token} projects={projects} onClose={() => setGlobalSearchOpen(false)} onSelectProject={selectProject} onNavigate={navigate} />}
-      {settingsOpen && <SettingsModal palette={mood} arrangement={layout} settings={settings} onSave={async (form,color,order)=>{await saveSettings(form);chooseMood(color);arrange(order)}} onClose={() => setSettingsOpen(false)} />}
-    </div>
+      {settingsOpen && <SettingsModal options={<><label>Motion<select value={motion} onChange={e=>setMotion(e.target.value)}><option value="auto">Match device</option><option value="reduce">Reduced</option></select></label><label>Interface sound<select value={sounds} onChange={e=>setSounds(e.target.value)}><option value="off">Off</option><option value="on">Soft clicks</option></select></label></>} palette={mood} arrangement={layout} settings={settings} onSave={async (form,color,order)=>{await saveSettings(form);chooseMood(color);arrange(order)}} onClose={() => setSettingsOpen(false)} />}
+    </div></Studio>
   )
 }
 
 const viewTitles: Record<View, string> = {
-  home: 'Home', projects: 'Projects', map: 'Creative universe', partner: 'AI creative partner', writing: 'Screenplay',
+  lab:'Director’s desk',home: 'Home', projects: 'Projects', map: 'Creative universe', partner: 'AI creative partner', writing: 'Screenplay',
   inbox: 'Creative inbox', global: 'Global creative memory', timeline: 'Story timeline', voice: 'Voice archive',
   characters: 'Character universe', corkboard: 'Story corkboard', inspiration: 'Inspiration board',
   locations: 'Filming Locations', cinematography: 'Cinematography', storyboards: 'Storyboards',
@@ -643,10 +677,11 @@ function Dashboard({ newProjectOpen, setNewProjectOpen, project, projects, memor
         <div><div className="eyebrow">{new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date()).toUpperCase()} <span className="eyebrow-line" /></div><h1>{settings.greeting}, {settings.display_name}</h1><p className="welcome-copy">{settings.subtitle}</p>{lastSession && lastSession.projectId===project.id && lastSession.view !== 'home' && <button className="resume-session" onClick={onResume}>Continue in {viewTitles[lastSession.view]} <span>→</span></button>}</div>
         <button className="button primary" onClick={()=>setNewProjectOpen(true)}><Plus size={16}/>New project</button>
       </section>
-      <section className="story-feature">
+      <section className="story-feature"><ProjectStyle name={project.name}/>
         <label className="change-cover" title="Change project cover"><Camera size={16}/><span>Change cover</span><input aria-label="Change project cover" type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>{const f=e.target.files?.[0];if(f)void onUploadCover(project.id,f);e.target.value=''}}/></label><div className="story-cover"><ProjectCover token={token} project={project} onError={onError} /></div>
         <div className="story-details"><div className="story-meta"><span className="status-pill"><span /> {(project.status || 'in development').toUpperCase()}</span><span className="story-updated">{project.updated_at ? `Updated ${new Date(project.updated_at).toLocaleDateString()}` : 'Your current project'}</span></div><h3>{project.name}</h3><p>{project.description || ''}</p><div className="story-stats"><div><strong>{memory.ideas.length.toString().padStart(2, '0')}</strong><span>IDEAS</span></div><div><strong>{memory.ideas.filter((idea) => idea.category.toLowerCase() === 'character').length.toString().padStart(2, '0')}</strong><span>CHARACTERS</span></div><div><strong>{memory.ideas.filter((idea) => idea.category.toLowerCase() === 'scene').length.toString().padStart(2, '0')}</strong><span>SCENES</span></div><div><strong>{memory.recordings.length.toString().padStart(2, '0')}</strong><span>RECORDINGS</span></div><div><strong>{memory.documents.filter((doc) => doc.doc_type.toLowerCase().includes('screenplay')).length.toString().padStart(2, '0')}</strong><span>SCREENPLAYS</span></div></div><button className="button dark-ink" onClick={() => onNavigate('map')}>Explore ideas <span>→</span></button><button className="write-now" onClick={()=>onNavigate('writing')}><FileText size={15}/>Screenplay</button></div>
       </section>
+      <Portals memory={memory} recent={recentVisuals} open={onNavigate}/>
       {(draft||person||beat)&&<div className="desk">
         {draft&&<button onClick={()=>{localStorage.setItem('pearl:doc'+project.id,draft.id);onNavigate('writing')}}><FileText size={19}/><span><small>Recent draft</small><strong>{draft.title}</strong></span>↗</button>}
         {person&&<button onClick={()=>{localStorage.setItem('pearl:cast'+project.id,'profile');localStorage.setItem('pearl:person'+project.id,person.id);onNavigate('characters')}}><UsersRound size={19}/><span><small>Character dossier</small><strong>{person.title}</strong></span>↗</button>}
@@ -682,7 +717,7 @@ function Dashboard({ newProjectOpen, setNewProjectOpen, project, projects, memor
 
       <section className="bottom-grid">
         <div className="memory-section"><div className="section-title-row compact"><div><div className="eyebrow">JUST GATHERED</div><h2>Recent ideas</h2></div><button className="icon-text-button" onClick={() => onNavigate('map')}>View all <span>→</span></button></div>
-          {recentIdeas.length ? <div className="recent-list">{recentIdeas.map((idea) => <button className="recent-idea" key={idea.id} onClick={() => openIdea(idea.id)}><span className={`recent-symbol ${categoryColors[idea.category.toLowerCase()] ?? 'pearl'}`}>{idea.category === 'character' ? '◌' : idea.category === 'scene' ? '⌁' : '✳'}</span><span className="recent-copy"><strong>{idea.title}</strong><small>{idea.category} · {idea.origin === 'ai' ? 'AI suggestion' : idea.origin === 'transcript' ? 'From a voice note' : 'Your idea'}</small></span><span className="recent-arrow">↗</span></button>)}</div> : <div className="empty-ideas"><Lightbulb size={18} /><span>Your first idea is waiting to be captured.</span><button onClick={() => setShowIdeaForm(true)}>Add an idea</button></div>}
+          {recentIdeas.length ? <div className="recent-list">{recentIdeas.map((idea) => <button className="recent-idea" key={idea.id} draggable onDragStart={e=>drag(e,{title:idea.title,text:idea.description})} onClick={() => openIdea(idea.id)}><span className={`recent-symbol ${categoryColors[idea.category.toLowerCase()] ?? 'pearl'}`}>{idea.category === 'character' ? '◌' : idea.category === 'scene' ? '⌁' : '✳'}</span><span className="recent-copy"><strong>{idea.title}</strong><small>{idea.category} · {idea.origin === 'ai' ? 'AI suggestion' : idea.origin === 'transcript' ? 'From a voice note' : 'Your idea'}</small></span><span className="recent-arrow">↗</span></button>)}</div> : <div className="empty-ideas"><Lightbulb size={18} /><span>Your first idea is waiting to be captured.</span><button onClick={() => setShowIdeaForm(true)}>Add an idea</button></div>}
         </div>
       </section>
       <section className="recent-inspiration-section"><div className="editorial-section-heading"><div><span className="eyebrow">VISUAL NOTES, JUST SAVED</span><h2>In the frame</h2></div><button className="text-button" onClick={() => onNavigate('inspiration')}>Open inspiration board <span>→</span></button></div>{recentVisuals.length ? <div className="recent-inspiration-grid">{recentVisuals.map((visual) => <RecentVisualTile key={visual.id} token={token} projectId={project.id} visual={visual} onError={onError} onClick={() => onNavigate('inspiration')} />)}</div> : <button className="inspiration-empty-link" onClick={() => onNavigate('inspiration')}><Images size={17} /><span>Save a still, location, palette, or visual reference to begin a project mood.</span><span>Open board →</span></button>}</section>
@@ -747,6 +782,7 @@ function GlobalSearchModal({ token, projects, onClose, onSelectProject, onNaviga
   return <Modal title="Search your creative world" onClose={onClose}><div className="global-search-modal">
     <label className="global-search-field"><Search size={16} /><input ref={inputRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Projects, ideas, screenplays, inbox…" /><kbd>ESC</kbd></label>
     {!query.trim() && <p className="global-search-hint">Search across project names, captured thoughts, documents and the Creative Inbox.</p>}
+    <div className="studio-ui studio-row global-search-results">{(Object.keys(viewTitles) as View[]).filter(v=>viewTitles[v].toLowerCase().includes(query.toLowerCase())).map(v=><button key={v} onClick={()=>{onNavigate(v);onClose()}}>{viewTitles[v]}</button>)}</div>
     {busy && <div className="global-search-hint">Searching your private workspace…</div>}
     {error && <div className="global-alert" role="alert">{error}</div>}
     {results && !busy && <div className="global-search-results">
@@ -760,7 +796,8 @@ function GlobalSearchModal({ token, projects, onClose, onSelectProject, onNaviga
   </div></Modal>
 }
 
-function SettingsModal({ settings, onSave, onClose,palette,arrangement }: {
+function SettingsModal({ settings, onSave, onClose,palette,arrangement,options }: {
+  options:React.ReactNode
   palette:string
   arrangement:string
   settings: Settings
@@ -776,9 +813,9 @@ function SettingsModal({ settings, onSave, onClose,palette,arrangement }: {
     setBusy(true)
     void onSave(form,mood,layout).finally(() => setBusy(false))
   }}>
-    <label>Studio palette<select className="mood" aria-label="Studio colour palette" title="Studio colour palette" value={mood} onChange={e=>chooseMood(e.target.value)}><option value="forest">Forest</option><option value="ocean">Atlantic</option><option value="wine">Merlot</option></select></label>
+    <label>Studio palette<select className="mood" aria-label="Studio colour palette" title="Studio colour palette" value={mood} onChange={e=>chooseMood(e.target.value)}><option value="lilac">Amethyst</option><option value="forest">Forest</option><option value="ocean">Atlantic</option><option value="wine">Merlot</option></select></label>
     <label>Home layout<select value={layout} onChange={e=>arrange(e.target.value)}><option value="cinema">Cinematic</option><option value="capture">Capture first</option><option value="compact">Compact</option></select></label>
-    <label>Your name<input value={form.display_name} onChange={(event) => setForm({ ...form, display_name: event.target.value })} maxLength={80} required /></label>
+    {options}<label>Your name<input value={form.display_name} onChange={(event) => setForm({ ...form, display_name: event.target.value })} maxLength={80} required /></label>
     <label>Greeting<input value={form.greeting} onChange={(event) => setForm({ ...form, greeting: event.target.value })} maxLength={120} required /></label>
     <label>Dashboard subtitle<textarea rows={2} value={form.subtitle} onChange={(event) => setForm({ ...form, subtitle: event.target.value })} maxLength={240} /></label>
     <div className="form-actions"><button type="button" className="button subtle small" onClick={onClose}>Cancel</button><button type="submit" className="button primary small" disabled={busy}>{busy ? <LoaderCircle size={13} className="spin" /> : <Check size={13} />} Save preferences</button></div>
@@ -1465,7 +1502,7 @@ function IdeaMap({ memory, token, onRefresh, onError }: { memory: Memory; token:
   }
 
   async function deleteSelectedIdea() {
-    if (!selected || !window.confirm(`Delete “${selected.title}” and its connections from this project?`)) return
+    if (!selected || !window.confirm(`Move “${selected.title}” to Recently removed?`)) return
     try {
       await api.deleteIdea(token, memory.project.id, selected.id)
       setSelected(null)
@@ -1616,12 +1653,18 @@ function Screenwriting({ memory, token, onRefresh, onError }: { memory: Memory; 
     if(!dirty)return
     function warn(e:BeforeUnloadEvent){e.preventDefault();e.returnValue=''}
     function protect(e:MouseEvent){
-      if(!(e.target instanceof Element)||!e.target.closest('.sidebar button,.global-search-results button'))return
+      if(!(e.target instanceof Element)||!e.target.closest('.sidebar button,.global-search-results button,.open-tabs button'))return
       if(!window.confirm('This draft has unsaved changes. Leave without saving?')){e.preventDefault();e.stopPropagation()}
     }
     window.addEventListener('beforeunload',warn);document.addEventListener('click',protect,true)
     return()=>{window.removeEventListener('beforeunload',warn);document.removeEventListener('click',protect,true)}
   },[dirty])
+  function insert(text:string){
+    const ed=editorRef.current
+    if(!ed)return
+    edits.current++;setContent(content.slice(0,ed.selectionStart)+text+content.slice(ed.selectionEnd))
+    nextCaret.current=ed.selectionStart+text.length;setDirty(true);setSaveState('saved');ed.focus()
+  }
   const nextCaret=useRef<number|null>(null)
   useLayoutEffect(()=>{
     const at=nextCaret.current
@@ -1767,12 +1810,23 @@ function Screenwriting({ memory, token, onRefresh, onError }: { memory: Memory; 
       {!isCreateMode && selectedDoc && <><button className="writing-subsection-toggle" onClick={() => setVersionsOpen((open) => !open)}>VERSION HISTORY <span>{versions.length}</span></button>{versionsOpen && (versions.length ? versions.map((version) => <button className="version-item" disabled={busy||dirty} key={version.id} onClick={() => void restoreVersion(version)}><span>{version.title}</span><small>{new Date(version.created_at).toLocaleString()} · Restore as new version</small></button>) : <p className="writing-empty-list">Earlier saved versions will appear here.</p>)}
       <div className="writing-subsection-toggle">SCENE NAVIGATION <span>{scenes.length}</span></div>{scenes.length ? scenes.map((scene, index) => <button className="scene-nav-item" key={`${index}-${scene}`} onClick={() => { const start = scene.index??0; const editor = editorRef.current; if (!editor) {read(false); localStorage.setItem(caretKey,String(start));localStorage.setItem(caretKey+'scroll',String(content.slice(0,start).split('\n').length*28));return} editor.focus(); editor.setSelectionRange(start, start + scene[0].length); editor.scrollTop = content.slice(0, start).split('\n').length * 28 }}>{scene[0]}</button>) : <p className="writing-empty-list">Add INT. or EXT. scene headings to navigate by scene.</p>}</>}
       <div className="fountain-note"><div><Clapperboard size={16} /> Fountain</div><p>Screenplay drafts can be downloaded in Fountain, a plain-text screenplay format.</p></div></aside>
-      <section className="editor-panel">{isCreateMode ? <form className="generation-form" onSubmit={(event) => void generate(event)}><div className="editor-topline"><span className="editor-document-type"><WandSparkles size={14} /> CREATE WITH PEARL</span><span className="editor-private"><LockKeyhole size={13} /> PRIVATE DRAFT</span></div><h2>Start with a <em>form.</em></h2><p className="generate-intro">AI writing is only requested when you choose Generate. Blank drafts are local project work and use no API credits.</p><label>What would you like to write?<select value={docType} onChange={(event) => setDocType(event.target.value)}>{writingTypes.map((type) => <option value={type.value} key={type.value}>{type.label}</option>)}</select></label>{docType === 'feature screenplay' && <p className="outline-requirement">A feature begins with an outline. Save a user-approved outline first; generation then stays limited to the requested scene.</p>}<label>Working title<input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="A name for this piece" /></label><label>What should PEARL focus on? <span className="optional">(optional)</span><textarea rows={4} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Only used if you explicitly generate with PEARL." /></label><div className="generation-footer"><button className="button outline" type="button" onClick={() => void createBlank()} disabled={busy}><FileText size={14} /> Start blank</button><span><Sparkles size={14} /> Original ideas remain unchanged.</span><button className="button primary" type="submit" disabled={busy}>{busy ? <LoaderCircle size={15} className="spin" /> : <WandSparkles size={15} />}{busy ? 'Writing…' : 'Generate with PEARL'}</button></div></form> : <><div className="editor-topline"><span className="editor-document-type"><FileText size={14} /> {docType.toUpperCase()}</span><div className="editor-tools"><span className={`origin-chip ${selectedDoc?.origin ?? 'user'}`}>{selectedDoc?.origin === 'ai' ? <Sparkles size={12} /> : <Check size={12} />}{selectedDoc?.origin === 'ai' ? 'AI original · edits create your revision' : saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : dirty ? 'Saving automatically…' : 'Saved automatically'}</span><button className="button outline small" onClick={() => exportText('fountain')} disabled={!content.trim()}><ArrowDownToLine size={13} /> .fountain</button><button className="button outline small" onClick={() => exportText('txt')} disabled={!content.trim()}>.txt</button><button className="button subtle small" onClick={() => setFullScreen((value) => !value)}>{fullScreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}{fullScreen ? 'Exit focus' : 'Focus'}</button></div></div><input className="document-title" maxLength={200} value={title} onChange={(event) => { edits.current++; setSaveState("saved"); setTitle(event.target.value); setDirty(true) }} aria-label="Document title" /><div className="editor-meta"><button className="text-button" onClick={()=>read(!readThrough)}>{readThrough?'Back to editor':'Formatted preview'}</button><span>{words} words · about {Math.ceil(words / 55)} min screen time</span></div><WriterShelf memory={memory} id={selectedId} token={token} versions={versions} content={content}/>
+      <section className="editor-panel">{isCreateMode ? <form className="generation-form" onSubmit={(event) => void generate(event)}><div className="editor-topline"><span className="editor-document-type"><WandSparkles size={14} /> CREATE WITH PEARL</span><span className="editor-private"><LockKeyhole size={13} /> PRIVATE DRAFT</span></div><h2>Start with a <em>form.</em></h2><p className="generate-intro">AI writing is only requested when you choose Generate. Blank drafts are local project work and use no API credits.</p><label>What would you like to write?<select value={docType} onChange={(event) => setDocType(event.target.value)}>{writingTypes.map((type) => <option value={type.value} key={type.value}>{type.label}</option>)}</select></label>{docType === 'feature screenplay' && <p className="outline-requirement">A feature begins with an outline. Save a user-approved outline first; generation then stays limited to the requested scene.</p>}<label>Working title<input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="A name for this piece" /></label><label>What should PEARL focus on? <span className="optional">(optional)</span><textarea rows={4} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Only used if you explicitly generate with PEARL." /></label><div className="generation-footer"><button className="button outline" type="button" onClick={() => void createBlank()} disabled={busy}><FileText size={14} /> Start blank</button><span><Sparkles size={14} /> Original ideas remain unchanged.</span><button className="button primary" type="submit" disabled={busy}>{busy ? <LoaderCircle size={15} className="spin" /> : <WandSparkles size={15} />}{busy ? 'Writing…' : 'Generate with PEARL'}</button></div></form> : <><div className="editor-topline"><span className="editor-document-type"><FileText size={14} /> {docType.toUpperCase()}</span><div className="editor-tools"><span className={`origin-chip ${selectedDoc?.origin ?? 'user'}`}>{selectedDoc?.origin === 'ai' ? <Sparkles size={12} /> : <Check size={12} />}{selectedDoc?.origin === 'ai' ? 'AI original · edits create your revision' : saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : dirty ? 'Saving automatically…' : 'Saved automatically'}</span><button className="button outline small" onClick={() => exportText('fountain')} disabled={!content.trim()}><ArrowDownToLine size={13} /> .fountain</button><button className="button outline small" onClick={() => exportText('txt')} disabled={!content.trim()}>.txt</button><button className="button subtle small" onClick={() => setFullScreen((value) => !value)}>{fullScreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}{fullScreen ? 'Exit focus' : 'Focus'}</button></div></div><input className="document-title" maxLength={200} value={title} onChange={(event) => { edits.current++; setSaveState("saved"); setTitle(event.target.value); setDirty(true) }} aria-label="Document title" /><div className="editor-meta"><button className="text-button" onClick={()=>read(!readThrough)}>{readThrough?'Back to editor':'Formatted preview'}</button><span>{words} words · about {Math.ceil(words / 55)} min screen time</span></div><Writer key={selectedId} memory={memory} id={selectedId} editor={editorRef} insert={insert} versions={versions} content={content}/>
  {readThrough?<article className="paper-script">{content.split('\n').map((line,i,lines)=>{
  const heading=/^(INT\.|EXT\.|INT\/EXT\.|I\/E\.)/i.test(line.trim())
  const speaker=!heading&&line.trim()&&line===line.toUpperCase()&&/\p{Lu}/u.test(line)&&!lines[i-1]?.trim()&&lines[i+1]?.trim()
  return <div key={i} className={heading?'slug':speaker?'cue':line.trim().startsWith('(')?'direction':''}>{line||'\u00a0'}</div>
- })}</article>:<textarea ref={editorRef} className="fountain-editor"  value={content}
+ })}</article>:<textarea ref={editorRef} className="fountain-editor" value={content}
+ onDragOver={e=>{if(e.dataTransfer.types.includes('text/scene'))e.preventDefault()}}
+ onDrop={e=>{
+  const id=e.dataTransfer.getData('text/scene')
+  if(!id)return
+  e.preventDefault()
+  const area=e.currentTarget
+  void api.scenes(token,memory.project.id).then(rows=>{
+   const s=rows.find(r=>r.id===id)
+   if(s&&area.isConnected&&area.value===content)insert(sceneText(s))
+  }).catch(e=>onError(String(e)))
+ }}
  onScroll={e=>localStorage.setItem(caretKey+'scroll',String(e.currentTarget.scrollTop))}
  onSelect={e=>localStorage.setItem(caretKey,String(e.currentTarget.selectionStart))}
  onKeyDown={e=>{

@@ -2,6 +2,10 @@
 
 PEARL Studio is a private creative workspace for filmmakers and storytellers. It includes project management, persistent creative memory, an interactive idea map, audio capture/upload, optional OpenAI transcription and creative assistance, and screenplay documents.
 
+[Explore the interactive studio](docs/Interactive-studio.md) for a guide to arranging scenes, tracking character relationships, collecting visual references and planning shots.
+
+![PEARL home with a fictional film in progress](docs/home.jpg)
+
 ## What works
 
 - **Personal dashboard:** personalize your name and greeting, resume the latest creative session, revisit recently opened projects, and see counts for your creative materials.

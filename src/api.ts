@@ -368,7 +368,7 @@ export const api = {
   deleteConnection: (token: string, projectId: string, connectionId: string) =>
     request<{ status: string }>(`/projects/${projectId}/connections/${connectionId}`, { method: 'DELETE' }, token),
   deleteIdea: (token: string, projectId: string, ideaId: string) =>
-    request<{ status: string }>(`/projects/${projectId}/ideas/${ideaId}`, { method: 'DELETE' }, token),
+    request<{ status: string }>(`/projects/${projectId}/bin/${ideaId}`, { method: 'POST' }, token),
   characters: (token: string, projectId: string) =>
     request<CharacterProfile[]>(`/projects/${projectId}/characters`, {}, token),
   saveCharacterProfile: (token: string, projectId: string, ideaId: string, profile: Partial<CharacterProfile>) =>
@@ -430,10 +430,10 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }, token),
-  linkVisualReference: (token: string, projectId: string, referenceId: string, ideaIds: string[], relation = 'reference') =>
+  linkVisualReference: (token: string, projectId: string, referenceId: string, ideaIds: string[], relation = 'reference', preserveLabels = false) =>
     request<VisualReference>(`/projects/${projectId}/visual-references/${referenceId}/ideas`, {
       method: 'PUT',
-      body: JSON.stringify({ idea_ids: ideaIds, relation }),
+      body: JSON.stringify({ idea_ids: ideaIds, relation, preserve_labels: preserveLabels }),
     }, token),
   addVisualReferenceLink: (token: string, projectId: string, referenceId: string, ideaId: string, relation: string) =>
     request<VisualReference>(`/projects/${projectId}/visual-references/${referenceId}/ideas`, {
@@ -470,10 +470,10 @@ export const api = {
     if (!response.ok) throw new ApiError('Could not load the original recording.', response.status)
     return URL.createObjectURL(await response.blob())
   },
-  chat: (token: string, projectId: string, message: string) =>
+  chat: (token: string, projectId: string, message: string, image_ids:string[]=[]) =>
     request<{ message: Message }>(`/projects/${projectId}/chat`, {
       method: 'POST',
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message,image_ids }),
     }, token),
   createDocument: (token: string, projectId: string, body: {
     doc_type: string

@@ -179,6 +179,14 @@ def initialize_database() -> None:
                 sort_order INTEGER NOT NULL DEFAULT 0,
                 screenplay_document_id TEXT REFERENCES documents(id) ON DELETE SET NULL
             );
+            CREATE TABLE IF NOT EXISTS workspaces (
+                project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+                version INTEGER NOT NULL, payload TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS idea_bin (
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, category TEXT NOT NULL, removed TEXT NOT NULL, payload TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS project_story_settings (
                 project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
                 structure TEXT NOT NULL DEFAULT 'three-act',
@@ -410,6 +418,7 @@ class TranscriptInput(BaseModel):
 
 
 class ChatInput(BaseModel):
+    image_ids: list[str] = Field(default_factory=list, max_length=10)
     message: str = Field(min_length=1, max_length=12000)
 
 
@@ -512,6 +521,7 @@ class VisualReferencePatch(BaseModel):
 
 
 class VisualReferenceLinksInput(BaseModel):
+    preserve_labels: bool = False
     idea_ids: list[str] = Field(max_length=100)
     relation: str = Field(default="reference", max_length=80)
 
@@ -966,6 +976,8 @@ def duplicate_project(project_id: str, _: str = Depends(require_auth)) -> dict[s
                     "INSERT INTO messages(id,project_id,role,content,created_at) VALUES(?,?,?,?,?)",
                     (str(uuid.uuid4()), new_id, message["role"], message["content"], message["created_at"]),
                 )
+            copy_workspace(conn, new_id, workspace_data(conn, project_id)["pieces"],
+                           {**idea_ids, **visual_ids, **document_ids, **recording_ids, **collection_ids})
             return row_dict(conn.execute("SELECT * FROM projects WHERE id=?", (new_id,)).fetchone())
     except Exception:
         for path in created_files:
@@ -1214,7 +1226,6 @@ def update_story_scene(
                 idea_updates["status"] = value.strip()
                 scene_updates[key] = value.strip()
             elif key in {"x", "y"}:
-                scene_updates[key] = value
                 idea_updates[key] = value
             elif key in {"act", "sequence", "location", "emotional_tone", "conflict", "dramatic_purpose",
                          "estimated_minutes", "sort_order", "screenplay_document_id"}:
@@ -1445,11 +1456,17 @@ def link_visual_reference_to_ideas(
             ).fetchone()[0]
             if count != len(idea_ids):
                 raise HTTPException(status_code=400, detail="Every linked idea must belong to this project.")
+        previous = {}
+        if body.preserve_labels:
+            previous = dict(conn.execute(
+                "SELECT idea_id,relation FROM visual_reference_ideas WHERE visual_reference_id=?", (reference_id,)
+            ).fetchall())
         conn.execute("DELETE FROM visual_reference_ideas WHERE visual_reference_id=?", (reference_id,))
         stamp = now()
         conn.executemany(
             "INSERT INTO visual_reference_ideas(visual_reference_id,idea_id,relation,created_at) VALUES(?,?,?,?)",
-            [(reference_id, idea_id, body.relation.strip() or "reference", stamp) for idea_id in idea_ids],
+            [(reference_id, idea_id, previous.get(idea_id, body.relation.strip() or "reference"), stamp)
+             for idea_id in idea_ids],
         )
         conn.execute("UPDATE projects SET updated_at=? WHERE id=?", (stamp, project_id))
         return visual_reference_record(conn, project_id, reference_id)
@@ -1996,6 +2013,7 @@ def project_backup_manifest(conn: sqlite3.Connection, project_id: str) -> dict[s
         "scenes": scenes,
         "production_assets": [json.loads(row[0]) for row in conn.execute(
             "SELECT payload FROM production_assets WHERE project_id=? ORDER BY rowid", (project_id,))],
+        "workspace": workspace_data(conn, project_id)["pieces"],
         "story_settings": dict(story_settings) if story_settings else None,
         "visual_collections": collections,
         "visual_references": visual_references,
@@ -2376,6 +2394,8 @@ async def restore_project_backup(
                          source_id, str(item.get("created_at", stamp))[:50]),
                     )
 
+                copy_workspace(conn, project_id, manifest.get("workspace", []),
+                               {**idea_ids, **visual_ids, **document_ids, **recording_ids, **collection_ids})
                 for item in data_lists["references"]:
                     if not isinstance(item, dict) or not isinstance(item.get("inbox_id"), str) or not isinstance(item.get("title"), str):
                         raise HTTPException(status_code=400, detail="A shared creative reference is invalid.")
@@ -2743,11 +2763,11 @@ def project_context(conn: sqlite3.Connection, project_id: str, query: str = "") 
         return len(words & terms)
 
     ideas = conn.execute(
-        "SELECT title,description,category,origin FROM ideas WHERE project_id=? ORDER BY updated_at DESC",
+        "SELECT title,description,category,origin,created_at FROM ideas WHERE project_id=? ORDER BY updated_at DESC",
         (project_id,),
     )
     notes = [
-        f"{i['title']} ({i['category']}, {i['origin']}): {i['description'][:1200]}"
+        f"{i['title']} ({i['category']}, {i['origin']}, {i['created_at'][:10]}): {i['description'][:1200]}"
         for i in ideas
     ]
     beats = conn.execute(
@@ -2790,6 +2810,24 @@ def project_context(conn: sqlite3.Connection, project_id: str, query: str = "") 
 def chat(project_id: str, body: ChatInput, _: str = Depends(require_auth)) -> dict[str, Any]:
     with database() as conn:
         context = project_context(conn, project_id, body.message)
+        images = []
+        total = 0
+        for image_id in dict.fromkeys(body.image_ids):
+            row = conn.execute("SELECT image_path FROM visual_references WHERE project_id=? AND id=?",
+                               (project_id, image_id)).fetchone()
+            if not row or not row[0]:
+                raise HTTPException(404, "Choose uploaded images from this film.")
+            path = safe_project_file(VISUAL_DIR, row[0])
+            if not path or not path.is_file() or path.suffix.lower() not in ALLOWED_VISUALS:
+                raise HTTPException(404, "Reference image unavailable.")
+            total += path.stat().st_size
+            if total > 18_000_000:
+                raise HTTPException(413, "Select fewer images (18 MB combined limit).")
+            mime = ALLOWED_VISUALS[path.suffix.lower()][0]
+            encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+            images.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}})
+        question = body.message.strip()
+        parts = [{"type": "text", "text": question}, *images] if images else question
         history = [row_dict(row) for row in conn.execute(
             "SELECT role,content FROM messages WHERE project_id=? ORDER BY created_at DESC LIMIT 12", (project_id,)
         )]
@@ -2804,14 +2842,14 @@ def chat(project_id: str, body: ChatInput, _: str = Depends(require_auth)) -> di
                     f"PROJECT MEMORY:\n{context}"
                 )},
                 *[{"role": row["role"], "content": row["content"]} for row in reversed(history)],
-                {"role": "user", "content": body.message.strip()},
+                {"role": "user", "content": parts},
             ],
         )
         answer = response.choices[0].message.content
         if not answer:
             raise HTTPException(status_code=502, detail="The AI returned an empty response.")
     except OpenAIError as exc:
-        raise HTTPException(status_code=502, detail=f"AI assistant request failed: {exc}") from exc
+        raise HTTPException(status_code=502, detail="PEARL could not reach the model. Check API credits, image support and configuration.") from exc
     with database() as conn:
         user_message = {
             "id": str(uuid.uuid4()), "project_id": project_id, "role": "user",
@@ -2959,6 +2997,7 @@ class ProductionPanel(BaseModel):
     description: str = ""
     dialogue: str = ""
     cameraDirection: str = ""
+    seconds: float = Field(default=3, ge=0.25, le=120)
     notes: str = ""
     image: str = ""
 
@@ -2971,6 +3010,7 @@ class ProductionAsset(BaseModel):
     notes: str = ""
     createdAt: str
     shotType: str = ""
+    address: str = Field(default="", max_length=500)
     mood: str = ""
     palette: list[str] = Field(default_factory=list)
     images: list[str] = Field(default_factory=list)
@@ -3015,4 +3055,178 @@ def production_delete(project_id: str, kind: str, asset_id: str, _: str = Depend
         require_project(conn, project_id)
         conn.execute("DELETE FROM production_assets WHERE project_id=? AND kind=? AND id=?",
                      (project_id, kind, asset_id))
+        return {"status": "deleted"}
+
+
+# These records describe presentation and annotations. The original entities and
+# their relationships remain the authoritative source of project content.
+class Piece(BaseModel):
+    model_config = {"extra": "forbid", "allow_inf_nan": False}
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,90}$")
+    kind: str = Field(pattern=r"^(scene|cast|note|ink|link|photo|bond|track|continuity|comment|folder|stage|lane|badge|arrow|thread)$")
+    subject: str = Field(default="", max_length=90)
+    target: str = Field(default="", max_length=90)
+    refs: list[str] = Field(default_factory=list, max_length=4000)
+    title: str = Field(default="", max_length=300)
+    text: str = Field(default="", max_length=14000)
+    group: str = Field(default="", max_length=120)
+    color: str = Field(default="#b69add", pattern=r"^#[0-9a-fA-F]{6}$")
+    x: float = Field(default=0, ge=-1000000, le=1000000)
+    y: float = Field(default=0, ge=-1000000, le=1000000)
+    angle: float = Field(default=0, ge=-360, le=360)
+    width: float = Field(default=240, ge=40, le=1600)
+    z: int = Field(default=0, ge=-100000, le=100000)
+    value: float = Field(default=0, ge=-100000, le=10000000)
+    hidden: bool = False
+    points: list[tuple[float, float]] = Field(default_factory=list, max_length=5000)
+
+
+class Workspace(BaseModel):
+    version: int = Field(ge=0)
+    pieces: list[Piece] = Field(max_length=6000)
+
+
+def workspace_data(conn: sqlite3.Connection, project_id: str):
+    row = conn.execute("SELECT version,payload FROM workspaces WHERE project_id=?", (project_id,)).fetchone()
+    return {"version": row["version"], "pieces": json.loads(row["payload"])} if row else {"version": 0, "pieces": []}
+
+
+def write_workspace(conn: sqlite3.Connection, project_id: str, data: Workspace):
+    if len({piece.id for piece in data.pieces}) != len(data.pieces):
+        raise HTTPException(400, "Duplicate board item.")
+    payload = json.dumps([piece.model_dump(exclude_unset=True) for piece in data.pieces], ensure_ascii=False)
+    if len(payload.encode()) > 4_000_000:
+        raise HTTPException(413, "This canvas is too large. Remove some annotations before saving.")
+    conn.execute(
+        """INSERT INTO workspaces(project_id,version,payload) VALUES(?,?,?)
+           ON CONFLICT(project_id) DO UPDATE SET version=excluded.version,payload=excluded.payload""",
+        (project_id, data.version + 1, payload),
+    )
+
+
+def copy_workspace(conn, destination, pieces, mapping):
+    if not pieces:
+        return
+    workspace = Workspace(version=0, pieces=pieces)
+    for piece in workspace.pieces:
+        for field in ("subject", "target"):
+            key = getattr(piece, field)
+            if key in mapping:
+                setattr(piece, field, mapping[key])
+        prefix, separator, identifier = piece.group.partition(":")
+        if separator and prefix in {"stage", "photo"} and identifier in mapping:
+            piece.group = f"{prefix}:{mapping[identifier]}"
+        if piece.refs:
+            piece.refs = [mapping.get(key, key) for key in piece.refs]
+    write_workspace(conn, destination, workspace)
+
+
+@app.get("/api/projects/{project_id}/workspace")
+def read_workspace(project_id: str, _: str = Depends(require_auth)):
+    with database() as conn:
+        require_project(conn, project_id)
+        return workspace_data(conn, project_id)
+
+
+@app.put("/api/projects/{project_id}/workspace")
+def save_workspace(project_id: str, body: Workspace, _: str = Depends(require_auth)):
+    with database() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        require_project(conn, project_id)
+        if workspace_data(conn, project_id)["version"] != body.version:
+            raise HTTPException(409, "This board changed in another window. Reload to see its latest version.")
+        write_workspace(conn, project_id, body)
+        return {"version": body.version + 1}
+
+
+class SceneOrder(BaseModel):
+    ids: list[str] = Field(max_length=10000)
+
+
+@app.put("/api/projects/{project_id}/scene-order")
+def order_scenes(project_id: str, body: SceneOrder, _: str = Depends(require_auth)):
+    with database() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        require_project(conn, project_id)
+        current = {row[0] for row in conn.execute(
+            "SELECT idea_id FROM story_scenes JOIN ideas ON ideas.id=idea_id WHERE project_id=?", (project_id,))}
+        if set(body.ids) != current or len(body.ids) != len(current):
+            raise HTTPException(409, "The scene list changed. Reload before reordering.")
+        conn.executemany("UPDATE story_scenes SET sort_order=? WHERE idea_id=?", enumerate(body.ids))
+        return {"status": "saved"}
+
+
+@app.get("/api/projects/{project_id}/bin")
+def recently_removed(project_id: str, _: str = Depends(require_auth)):
+    with database() as conn:
+        require_project(conn, project_id)
+        return [dict(row) for row in conn.execute(
+            "SELECT id,title,category,removed FROM idea_bin WHERE project_id=? ORDER BY removed DESC", (project_id,))]
+
+
+@app.post("/api/projects/{project_id}/bin/{idea_id}")
+def move_to_bin(project_id: str, idea_id: str, _: str = Depends(require_auth)):
+    with database() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        idea = conn.execute("SELECT * FROM ideas WHERE project_id=? AND id=?", (project_id, idea_id)).fetchone()
+        if not idea:
+            raise HTTPException(404, "Idea not found.")
+        data = {"ideas": [dict(idea)]}
+        for table in ("story_scenes", "character_profiles", "visual_reference_ideas", "inbox_project_references"):
+            data[table] = [dict(row) for row in conn.execute(f"SELECT * FROM {table} WHERE idea_id=?", (idea_id,))]
+        data["connections"] = [dict(row) for row in conn.execute(
+            "SELECT * FROM connections WHERE project_id=? AND (source_id=? OR target_id=?)", (project_id, idea_id, idea_id))]
+        conn.execute("INSERT INTO idea_bin VALUES(?,?,?,?,?,?)",
+                     (project_id, idea_id, idea["title"], idea["category"], now(), json.dumps(data)))
+        conn.execute("DELETE FROM ideas WHERE id=? AND project_id=?", (idea_id, project_id))
+        return {"status": "removed"}
+
+
+@app.post("/api/projects/{project_id}/bin/{idea_id}/restore")
+def recover_idea(project_id: str, idea_id: str, _: str = Depends(require_auth)):
+    with database() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT payload FROM idea_bin WHERE project_id=? AND id=?", (project_id, idea_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "Removed item not found.")
+        data = json.loads(row[0])
+        if conn.execute("SELECT 1 FROM ideas WHERE project_id=? AND lower(trim(title))=lower(trim(?))",
+                        (project_id, data["ideas"][0]["title"])).fetchone():
+            raise HTTPException(409, "Rename the existing idea with this title first.")
+        # Recover links in either restoration order, while both endpoints still exist.
+        for edge in data["connections"]:
+            partner = edge["target_id"] if edge["source_id"] == idea_id else edge["source_id"]
+            pending = conn.execute("SELECT payload FROM idea_bin WHERE project_id=? AND id=?",
+                                   (project_id, partner)).fetchone()
+            if pending:
+                snapshot = json.loads(pending[0])
+                if edge not in snapshot["connections"]:
+                    snapshot["connections"].append(edge)
+                    conn.execute("UPDATE idea_bin SET payload=? WHERE project_id=? AND id=?",
+                                 (json.dumps(snapshot), project_id, partner))
+        for table in ("ideas", "character_profiles", "story_scenes", "visual_reference_ideas", "connections"):
+            for record in data[table]:
+                if table == "connections" and conn.execute(
+                    "SELECT COUNT(*) FROM ideas WHERE project_id=? AND id IN (?,?)",
+                    (project_id, record["source_id"], record["target_id"])).fetchone()[0] != 2:
+                    continue
+                if table == "visual_reference_ideas" and not conn.execute(
+                    "SELECT 1 FROM visual_references WHERE project_id=? AND id=?",
+                    (project_id, record["visual_reference_id"])).fetchone():
+                    continue
+                # Only rows serialized by move_to_bin are stored here. Backups cannot supply bin data.
+                fields = [r[1] for r in conn.execute(f"PRAGMA table_info({table})") if r[1] in record]
+                conn.execute(f"INSERT INTO {table}({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                             [record[key] for key in fields])
+        for item in data["inbox_project_references"]:
+            conn.execute("UPDATE inbox_project_references SET idea_id=? WHERE project_id=? AND inbox_item_id=? AND idea_id IS NULL",
+                         (idea_id, project_id, item["inbox_item_id"]))
+        conn.execute("DELETE FROM idea_bin WHERE project_id=? AND id=?", (project_id, idea_id))
+        return {"status": "restored"}
+
+
+@app.delete("/api/projects/{project_id}/bin/{idea_id}")
+def purge_idea(project_id: str, idea_id: str, _: str = Depends(require_auth)):
+    with database() as conn:
+        conn.execute("DELETE FROM idea_bin WHERE project_id=? AND id=?", (project_id, idea_id))
         return {"status": "deleted"}

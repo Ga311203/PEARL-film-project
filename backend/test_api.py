@@ -38,6 +38,69 @@ class PearlApiTests(unittest.TestCase):
         self.environment.stop()
         self.temp_dir.cleanup()
 
+    def test_workspace_version_and_remapping(self):
+        headers = self.headers
+        root = "/api/projects"
+        url = root + "/welcome"
+        person = self.client.post(url + "/ideas", headers=headers, json={"title":"Lia","category":"character"}).json()["id"]
+        scene = self.client.post(url + "/scenes", headers=headers, json={"title": "Station"}).json()["id"]
+        payload = {"version": 0, "pieces": [
+            {"id": "one", "kind": "cast", "subject": person, "x": -32, "refs": [person]},
+            {"id": "two", "kind": "note", "group": "stage:" + scene, "text": "Key light"},
+        ]}
+        self.assertEqual(self.client.put(url + "/workspace",json=payload).status_code,401)
+        self.assertEqual(self.client.put(url + "/workspace",headers=headers,json=payload).status_code,200)
+        self.assertEqual(self.client.put(url + "/workspace",headers=headers,json=payload).status_code,409)
+        copy = self.client.post(url+"/duplicate",headers=headers).json()["id"]
+        backup = self.client.get(url+"/backup",headers=headers)
+        restored = self.client.post(root+"/restore",headers=headers,
+            files={"backup":("film.zip",backup.content,"application/zip")}).json()["id"]
+        for target in [copy,restored]:
+            row, note = self.client.get(f"{root}/{target}/workspace", headers=headers).json()["pieces"]
+            copied_scene = self.client.get(f"{root}/{target}/scenes", headers=headers).json()[0]["id"]
+            self.assertNotEqual(copied_scene, scene)
+            self.assertEqual(note["group"], "stage:" + copied_scene)
+            self.assertNotEqual(row["subject"],person)
+            self.assertEqual(row["refs"],[row["subject"]])
+            self.assertEqual(row["x"],-32)
+            self.assertEqual(row["subject"],self.client.get(f"{root}/{target}/characters",headers=headers).json()[0]["id"])
+
+    def test_saving_an_image_preserves_portrait_and_scene_roles(self):
+        url = "/api/projects/welcome"
+        h = self.headers
+        person = self.client.post(url + "/ideas", headers=h, json={"title": "Caro", "category": "character"}).json()["id"]
+        scene = self.client.post(url + "/scenes", headers=h, json={"title": "Riverbank"}).json()["id"]
+        ref = self.client.post(url + "/visual-references/upload", headers=h, data={"title": "Caro"},
+                               files={"image": ("actor.png", b"\x89PNG\r\n\x1a\ntest", "image/png")}).json()["id"]
+        links = f"{url}/visual-references/{ref}/ideas"
+        self.client.post(links, headers=h, json={"idea_ids": [person], "relation": "portrait"})
+        data = {"idea_ids": [person, scene], "relation": "scene still", "preserve_labels": True}
+        result = self.client.put(links, headers=h, json=data).json()
+        self.assertEqual({i["id"]: i["relation"] for i in result["linked_ideas"]},
+                         {person: "portrait", scene: "scene still"})
+
+    def test_restore_bin_and_order(self):
+        h = self.headers
+        url = "/api/projects/welcome"
+        ids = [self.client.post(url+"/scenes",headers=h,json={"title":name}).json()["id"] for name in ("A","B")]
+        self.assertEqual(self.client.put(url+"/scene-order",headers=h,json={"ids":ids[:1]}).status_code,409)
+        self.assertEqual(self.client.put(url+"/scene-order",headers=h,json={"ids":ids[::-1]}).status_code,200)
+        person = self.client.post(url+"/ideas",headers=h,json={"title":"Maria","category":"character"}).json()["id"]
+        self.client.post(url+"/connections",headers=h,json={"source_id":person,"target_id":ids[1],"label":"Features"})
+        for key in [person,ids[1]]:
+            self.assertEqual(self.client.post(url+"/bin/"+key,headers=h).status_code,200)
+        self.assertEqual(len(self.client.get(url+"/bin",headers=h).json()),2)
+        for key in [person,ids[1]]:
+            self.assertEqual(self.client.post(url+"/bin/"+key+"/restore",headers=h).status_code,200)
+        scenes = self.client.get(url+"/scenes",headers=h).json()
+        self.assertEqual([s["id"] for s in scenes],ids[::-1])
+        self.assertEqual(scenes[0]["characters"][0]["id"],person)
+
+    def test_image_selection_checks_before_chat(self):
+        result = self.client.post("/api/projects/welcome/chat",headers=self.headers,
+            json={"message":"Describe the lighting","image_ids":["unknown"]})
+        self.assertEqual(result.status_code,404)
+
     def test_context_prioritizes_late_passages_and_scopes_scene_details(self):
         def post(path, **data):
             result = self.client.post("/api/projects" + path, headers=self.headers, json=data)
